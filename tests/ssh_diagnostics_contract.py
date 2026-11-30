@@ -218,7 +218,7 @@ class DiagnosticsContract(unittest.TestCase):
         with patch.object(collector, 'run', side_effect=OSError), \
                 patch.object(collector, 'trusted_read', side_effect=OSError):
             result = collector.versions()
-        self.assertEqual(result['diagnostics'], '4.9')
+        self.assertEqual(result['diagnostics'], '4.10')
         for key in ('rtpengine-daemon', 'coturn', 'clickhouse-server', 'vector', 'pdns-server', 'pdns-recursor',
                     'dnsdist', 'dns_checkout_version', 'access-gateway_checkout_version', 'media_checkout_version',
                     'turn_checkout_version', 'logs_checkout_version',
@@ -926,7 +926,7 @@ class HistoricalQueryContract(unittest.TestCase):
                    channel + ' ' + stamp + 'INVITE Call-ID: ' + sip + '\n' +
                    'target trace body\n' +
                    stamp + 'scanner noise\n' +
-                   stamp + 'agent originate ' + channel + ' member ' + member + '\n' +
+                   member + ' ' + stamp + 'agent originate ' + channel + ' member' + '\n' +
                    stamp + member + ' member event\n' + stamp + sip + ' trace event\n')
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'log'
@@ -1046,19 +1046,98 @@ class HistoricalQueryContract(unittest.TestCase):
                     self.assertTrue(emitted[0]['recordTruncated'])
                     self.assertEqual(emitted[1]['lines'], [prefix])
 
+    def test_call_debug_noise_does_not_expand_linked_identifiers(self):
+        channel = 'abcdef01-2345-6789-abcd-ef0123456789'
+        member = 'abcdef02-2345-6789-abcd-ef0123456789'
+        numbered = 'abcdef03-2345-6789-abcd-ef0123456789'
+        ignored = 'abcdef04-2345-6789-abcd-ef0123456789'
+        noise = [f'12345678-1234-1234-1234-{i:012d}' for i in range(40)]
+        stamp = '2026-01-02 09:20:00 [DEBUG] '
+        target = [channel + ' ' + stamp + 'Processing 5511900000001 -> 08000000000',
+                  'number 5511900000001 leg ' + numbered,
+                  'unrelated session ' + ignored,
+                  'callid=target@example.invalid']
+        target += [channel + ' ' + stamp + 'session ' + value + ' callid=noise-' + str(i)
+                   for i, value in enumerate(noise)]
+        target += [member + ' ' + stamp + 'bridge ' + channel,
+                   'i: member@example.invalid',
+                   stamp + 'target@example.invalid SIP event',
+                   stamp + 'member@example.invalid SIP event',
+                   numbered + ' ' + stamp + 'numbered leg event',
+                   member + ' ' + stamp + 'hangup complete']
+        unrelated = [value + ' ' + stamp + 'unrelated call' for value in noise + [ignored]]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text('\n'.join(target + unrelated) + '\n')
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}), \
+                    patch.object(collector, 'QUERY_SCAN_BYTES', 1000):
+                q = self.query(call={'from': '5511900000001', 'to': '08000000000'})
+                lines = []
+                for _ in range(100):
+                    page = collector.log_query(q)
+                    self.assertEqual(page['status'], 'OK')
+                    self.assertFalse(page['idsTruncated'])
+                    lines.extend(page['lines'])
+                    if page['complete']:
+                        break
+                    self.assertLessEqual(len(page['nextCursor']), 8192)
+                    q['cursor'] = page['nextCursor']
+                self.assertTrue(page['complete'])
+                self.assertEqual(lines, target)
+                self.assertEqual(set(page['callIds']),
+                                 {channel, member, numbered, 'target@example.invalid',
+                                  'member@example.invalid'})
+
+    def test_call_cursor_with_64_canonical_ids(self):
+        ids = [f'12345678-1234-1234-1234-{i:012d}' for i in range(64)]
+        content = '2026-01-02 09:20:00 [INFO] 123 ' + ' '.join(ids)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text(content + '\n')
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
+                q = self.query(call={'from': '123'})
+                page = collector.log_query(q)
+                self.assertEqual(collector.QUERY_CALL_MAX_IDS, 64)
+                self.assertFalse(page['idsTruncated'])
+                self.assertLessEqual(len(page['nextCursor']), 8192)
+                self.assertEqual(collector.query_decode(page['nextCursor'])['ids'], ids)
+                q['cursor'] = page['nextCursor']
+                page = collector.log_query(q)
+                self.assertEqual(page['callIds'], ids)
+                self.assertEqual(page['lines'], [content])
+
+    def test_call_long_ids_preserve_cursor_budget(self):
+        ids = ['a.' * 62 + f'{i:04d}' for i in range(64)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text('2026-01-02 09:20:00 [INFO] 123 ' +
+                            ' '.join('callid=' + value for value in ids) + '\n')
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
+                q = self.query(call={'from': '123'})
+                page = collector.log_query(q)
+                self.assertTrue(page['idsTruncated'])
+                self.assertLessEqual(len(page['nextCursor']), 8192)
+                q['cursor'] = page['nextCursor']
+                page = collector.log_query(q)
+                self.assertEqual(page['status'], 'OK')
+                self.assertTrue(page['idsTruncated'])
+                self.assertTrue(page['callIds'])
+                self.assertLess(len(page['callIds']), 64)
+                self.assertTrue(page['lines'])
+
     def test_call_id_tokens_and_cap(self):
         channel = 'abcdef01-2345-6789-abcd-ef0123456789'
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'log'
             path.write_text('2026-01-02 09:20:00 123 ' + channel + ' ' +
-                            ' '.join('callid=id-' + str(i) for i in range(40)) + '\n')
+                            ' '.join('callid=id-' + str(i) for i in range(80)) + '\n')
             with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
                 q = self.query(call={'from': '123'})
                 page = collector.log_query(q)
                 self.assertTrue(page['idsTruncated'])
                 q['cursor'] = page['nextCursor']
                 page = collector.log_query(q)
-                self.assertEqual(len(page['callIds']), 32)
+                self.assertEqual(len(page['callIds']), 64)
                 self.assertTrue(page['idsTruncated'])
         for prefix in ('Call-ID: ', 'i: ', 'call_id=', 'call-id=', 'callid='):
             self.assertEqual(collector.QUERY_CALL_ID.findall(prefix + 'synthetic@example.invalid'),

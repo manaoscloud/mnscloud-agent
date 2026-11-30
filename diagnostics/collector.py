@@ -21,7 +21,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-DIAGNOSTICS_VERSION = '4.9'
+DIAGNOSTICS_VERSION = '4.10'
 DIAGNOSTICS_USER = 'mns-diagnostics'
 CONFIG_DIR = Path('/etc/mnscloud')
 FILES = ('api', 'app', 'nginx', 'workers', 'rabbitmq', 'db', 'authentication', 'openvault', 'logs', 'dns',
@@ -1641,9 +1641,12 @@ QUERY_LINE_BYTES = 65536
 QUERY_PAGE_BYTES = 1024 * 1024
 QUERY_SECONDS = 20
 QUERY_SEEK_SLACK_SECONDS = 60
-QUERY_CALL_MAX_IDS = 32
+QUERY_CALL_MAX_IDS = 64
+# Reserve space for snapshot metadata inside the 8192-character base64 cursor.
+QUERY_CALL_ID_BYTES = 5500
 QUERY_LEVELS = ('err', 'warning', 'notice', 'info', 'debug')
 QUERY_UUID = re.compile(r'(?<![A-Za-z0-9+_-])' + UUID_PATTERN + r'(?![A-Za-z0-9+_-])')
+QUERY_CALL_HEADER = re.compile(r'(?i)\b(?:call-id|i):\s*([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
 QUERY_CALL_ID = re.compile(r'(?i)(?:\b(?:call-id|i):\s*|\b(?:call_id|call-id|callid)=)([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
 ROTATION_SUFFIX = re.compile(r'(?:-[0-9]{8}-[0-9]{6}|\.[0-9]{1,14}|[-.][0-9]{4}-[0-9]{2}-[0-9]{2}(?:[-.][0-9]{2}[-.][0-9]{2}[-.][0-9]{2})?)(?:\.gz)?')
 QUERY_TIMESTAMP = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?)')
@@ -1836,13 +1839,16 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
     output_bytes = 0
     terms = [q.get('contains', '').casefold()] + [t.casefold() for t in q.get('all', [])]
     numbers = list(q['call'].values())
+    id_bytes = sum(len(i) + 3 for i in ids)
     metadata_query = {k: v for k, v in q.items() if k not in ('contains', 'all', 'exclude')}
     while result['scannedBytes'] < QUERY_SCAN_BYTES and time.monotonic() - started < QUERY_SECONDS:
         position = stream.tell()
         old_stamp, old_level = stamp, level
-        lines, candidates = [], []
+        lines = []
+        candidates = {'call': [], 'linked': []}
+        candidate_overflow = {'call': False, 'linked': False}
         size = 0
-        record_truncated = candidate_overflow = linked = excluded = False
+        record_truncated = linked = excluded = False
         found_terms, found_numbers = set(), set()
         first = True
         while True:
@@ -1880,12 +1886,18 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
             found_numbers.update(n for n in numbers if n in text)
             excluded |= any(t.casefold() in folded for t in q.get('exclude', []))
             if phase == 'index':
-                for identifier in QUERY_UUID.findall(text) + QUERY_CALL_ID.findall(text):
-                    if identifier not in candidates:
-                        if len(candidates) < QUERY_CALL_MAX_IDS:
-                            candidates.append(identifier)
-                        else:
-                            candidate_overflow = True
+                leading = QUERY_UUID.match(text) if first else None
+                shared = ([leading.group()] if leading else []) + QUERY_CALL_HEADER.findall(text)
+                call_only = QUERY_CALL_ID.findall(text)
+                if any(n in text for n in numbers):
+                    call_only += QUERY_UUID.findall(text)
+                for kind, identifiers in (('call', shared + call_only), ('linked', shared)):
+                    for identifier in identifiers:
+                        if identifier not in candidates[kind]:
+                            if len(candidates[kind]) < QUERY_CALL_MAX_IDS:
+                                candidates[kind].append(identifier)
+                            else:
+                                candidate_overflow[kind] = True
             line_size = len(json.dumps(text).encode())
             if not record_truncated and len(lines) < 400 and size + line_size <= QUERY_PAGE_BYTES:
                 lines.append(text)
@@ -1900,11 +1912,14 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
             break
         if phase == 'index':
             if linked or len(found_numbers) == len(set(numbers)):
-                truncated |= candidate_overflow
-                for identifier in candidates:
+                kind = 'call' if len(found_numbers) == len(set(numbers)) else 'linked'
+                truncated |= candidate_overflow[kind]
+                for identifier in candidates[kind]:
                     if identifier not in ids:
-                        if len(ids) < QUERY_CALL_MAX_IDS:
+                        if (len(ids) < QUERY_CALL_MAX_IDS and
+                                id_bytes + len(identifier) + 3 <= QUERY_CALL_ID_BYTES):
                             ids.append(identifier)
+                            id_bytes += len(identifier) + 3
                         else:
                             truncated = True
         elif (linked and not excluded and len(found_terms) == len(set(terms))
