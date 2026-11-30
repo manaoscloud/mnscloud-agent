@@ -21,7 +21,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-DIAGNOSTICS_VERSION = '4.7'
+DIAGNOSTICS_VERSION = '4.8'
 DIAGNOSTICS_USER = 'mns-diagnostics'
 CONFIG_DIR = Path('/etc/mnscloud')
 FILES = ('api', 'app', 'nginx', 'workers', 'rabbitmq', 'db', 'authentication', 'openvault', 'logs', 'dns',
@@ -33,7 +33,8 @@ UNITS = ('nginx', 'mariadb', 'rabbitmq-server', 'mnscloud-api',
          'mnscloud-authentication-config', 'mnscloud-openvault', 'mnscloud-openvault-tls-renew',
          'mnscloud-webapps', 'mnscloud-webapps-sync', 'incus', 'mnscloud-grow-rootfs',
          'mnscloud-logs-storage', 'mnscloud-logs-ingest', 'mnscloud-logs-config',
-         'pdns', 'pdns-recursor', 'dnsdist', 'mnscloud-dns-config', 'mnscloud-access-gateway')
+         'pdns', 'pdns-recursor', 'dnsdist', 'mnscloud-dns-config', 'mnscloud-access-gateway',
+         'crowdsec', 'crowdsec-firewall-bouncer')
 # Any installed MNSCloud unit is covered without a diagnostics release (diagnostics 4.0): names are
 # validated against this pattern before they reach systemctl/journalctl.
 MNSCLOUD_UNIT = re.compile(r'mnscloud-[a-z0-9]+(?:-[a-z0-9]+){0,8}')

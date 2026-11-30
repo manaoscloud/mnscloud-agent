@@ -385,6 +385,14 @@ preserve the account and key. Validate the security contract and the disposable-
 before release; deliver with the normal Agent DEV rollout and an authorized PROD rollout.
 
 
+## Cyber Security units (diagnostics 4.8)
+
+Version 4.8 (2026-11-30, task `cyber-bouncer-diagnostics`) adds the fixed third-party units
+`crowdsec` and `crowdsec-firewall-bouncer` to `services`, `journal`, `logs-text` and the
+`log-query` journal catalog, so a failed Cyber Security install (for example a firewall bouncer
+that does not start) can be read without shell access. No new command or sudo entry; the existing
+masking applies. The bouncer journal carries no API key; its configuration file stays unreadable.
+
 ## Storage (diagnostics 4.7)
 
 Version 4.7 (2026-11-27, task `release-storage-r1`) adds `storage` so release retention can be

@@ -8,6 +8,7 @@ import {
   blocklistDuration,
   CROWDSEC_LIST_REASON,
   CROWDSEC_REPOSITORY_KEY_FINGERPRINTS,
+  crowdSecFailureDiagnosticCommand,
   crowdSecLevelPolicy,
   crowdSecLevelSelection,
   crowdSecRepositorySetupScript,
@@ -169,4 +170,40 @@ Deno.test("cscli calls are retried while the local API restarts after a reload",
   );
   assertEquals(failed.code, 1);
   assertEquals(calls, 3);
+});
+
+Deno.test("a failed bouncer step reports the bouncer first and never the API key value", async () => {
+  const command = crowdSecFailureDiagnosticCommand("Restart CrowdSec firewall bouncer");
+  assert(command.startsWith("journalctl -u crowdsec-firewall-bouncer.service"));
+  assertStringIncludes(command, "systemctl status crowdsec-firewall-bouncer.service");
+  assert(!command.includes("journalctl -u crowdsec.service"));
+  const keyState = command.split("; echo '---'; ")[1];
+  const dir = await Deno.makeTempDir();
+  try {
+    for (
+      const [line, state] of [
+        ["api_key: <API_KEY>", "placeholder"],
+        ["api_key: ${API_KEY}", "placeholder"],
+        ["api_key: CANARYSECRET", "set"],
+        ["api_key:", "empty"],
+      ]
+    ) {
+      const path = `${dir}/bouncer.yaml`;
+      await Deno.writeTextFile(path, `mode: nftables\n${line}\n`);
+      const output = await new Deno.Command("sh", {
+        args: ["-c", keyState.replace("/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml", path)],
+      }).output();
+      const text = new TextDecoder().decode(output.stdout);
+      assertStringIncludes(text, `bouncer api_key: ${state}`);
+      assert(!text.includes("CANARYSECRET"));
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("other CrowdSec steps keep the engine diagnostic", () => {
+  const command = crowdSecFailureDiagnosticCommand("Restart CrowdSec");
+  assert(command.startsWith("systemctl status crowdsec.service"));
+  assert(!command.includes("crowdsec-firewall-bouncer"));
 });
