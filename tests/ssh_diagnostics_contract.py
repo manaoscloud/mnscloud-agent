@@ -809,8 +809,186 @@ class HistoricalQueryContract(unittest.TestCase):
                 with path.open('a') as out:
                     out.write('appended\n')
                 changed = collector.log_query(self.query(cursor=page['nextCursor']))
+                self.assertEqual(changed['status'], 'OK')
+                self.assertEqual(changed['snapshotBytes'], page['snapshotBytes'])
+                self.assertNotIn('appended', str(changed['lines']))
+
+    def test_new_input_validation_and_binding(self):
+        invalid = [{'all': ['x'] * 9}, {'any': ['x'] * 17}, {'exclude': ['x'] * 17},
+                   {'all': []}, {'any': ['']}, {'exclude': ['a\tb']}, {'all': 'x'},
+                   {'minLevel': 'trace'}, {'minLevel': []}, {'call': {'from': 'abc'}},
+                   {'call': {}}, {'call': {'from': '123', 'other': '456'}},
+                   {'call': {'from': '123'}, 'any': ['x']},
+                   {'call': {'to': '123'}, 'source': 'journal:mnscloud-api'}]
+        for values in invalid:
+            with self.subTest(values=values), self.assertRaises(PermissionError):
+                self.query(**values)
+        base = collector.query_binding(self.query())
+        for values in ({'all': ['x']}, {'any': ['x']}, {'exclude': ['x']},
+                       {'minLevel': 'err'}, {'call': {'from': '123'}}):
+            self.assertNotEqual(base, collector.query_binding(self.query(**values)))
+
+    def test_snapshot_append_during_scan_truncate_and_replace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            content = '2026-01-02 09:20:00 original\n' * 5
+            path.write_text(content)
+            original_mask = collector.query_mask
+            def append(text, source):
+                with path.open('a') as out:
+                    out.write('2026-01-02 09:20:00 appended\n')
+                return original_mask(text, source)
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
+                with patch.object(collector, 'query_mask', side_effect=append):
+                    page = collector.log_query(self.query(limit=500))
+                self.assertEqual(page['status'], 'OK')
+                self.assertTrue(page['complete'])
+                self.assertEqual(len(page['lines']), 5)
+                self.assertEqual(page['snapshotBytes'], len(content))
+                first = collector.log_query(self.query())
+                path.write_text('short')
+                changed = collector.log_query(self.query(cursor=first['nextCursor']))
                 self.assertEqual(changed['status'], 'SOURCE_CHANGED')
                 self.assertFalse(changed['complete'])
+                self.assertIsNone(changed['nextCursor'])
+                path.write_text(content)
+                first = collector.log_query(self.query())
+                replacement = Path(folder) / 'replacement'
+                replacement.write_text(content)
+                replacement.replace(path)
+                self.assertEqual(collector.log_query(self.query(cursor=first['nextCursor']))['status'],
+                                 'SOURCE_CHANGED')
+
+    def test_seek_large_log_and_early_completion(self):
+        from datetime import datetime, timedelta
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            start = datetime(2026, 1, 2)
+            with path.open('w') as out:
+                for i in range(200000):
+                    out.write(str(start + timedelta(seconds=i * .18))[:19] + ' [INFO] event\n')
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
+                page = collector.log_query(self.query(since='2026-01-02T09:20:00-03:00',
+                    until='2026-01-02T09:20:01-03:00', limit=500))
+                self.assertGreater(page['seekOffset'], 0)
+                self.assertLess(page['scannedBytes'], path.stat().st_size // 10)
+                self.assertTrue(page['complete'])
+                self.assertTrue(page['lines'])
+                self.assertTrue(all('09:20:0' in line for line in page['lines']))
+                with patch.object(collector, 'QUERY_SECONDS', 0):
+                    with path.open('rb') as stream:
+                        self.assertEqual(collector.query_seek(stream, path.stat().st_size, self.query(), 0), 0)
+
+    def test_literal_filters_levels_and_uuid_masking(self):
+        uuid = 'abcdef01-2345-6789-abcd-ef0123456789'
+        self.assertEqual(collector.query_mask(uuid + ' line', 'freeswitch'), uuid + ' line')
+        self.assertEqual(collector.mask_line(uuid + ' line'), uuid + ' line')
+        for prefix in ('token=', 'password:', 'Authorization: ', 'Bearer '):
+            self.assertNotIn(uuid, collector.query_mask(prefix + uuid, 'freeswitch'))
+        self.assertNotIn(uuid, collector.query_mask('x' + uuid, 'freeswitch'))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text('2026-01-02 09:20:00 [ERR] Alpha Beta keep\n'
+                            'Alpha Beta body\n'
+                            '2026-01-02 09:20:00 [DEBUG] Alpha Beta keep\n'
+                            'Alpha Beta debug-body\n'
+                            '2026-01-02 09:20:00 [WARNING] Alpha Beta omit\n'
+                            '2026-01-02 09:20:00 Alpha Beta unknown\n')
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
+                q = self.query(contains='ALPHA', all=['beta'], any=['keep', 'body', 'unknown'],
+                               exclude=['omit'], minLevel='warning', limit=1)
+                lines = []
+                for _ in range(10):
+                    page = collector.log_query(q)
+                    lines += page['lines']
+                    if page['complete']:
+                        break
+                    q['cursor'] = page['nextCursor']
+                self.assertEqual(len(lines), 3)
+                self.assertNotIn('debug', str(lines))
+                self.assertEqual(collector.log_query(self.query(all=['missing']))['lines'], [])
+        for index, words in enumerate((('CONSOLE', 'ALERT', 'CRIT', 'ERR'), ('WARNING',),
+                                       ('NOTICE',), ('INFO',), ('DEBUG',))):
+            for word in words:
+                self.assertEqual(collector.query_level('[' + word + ']'), index)
+        for word, level in (('ERROR[', 0), ('VERBOSE[', 3), (' ERROR:', 0),
+                            (' CRITICAL:', 0), (' ALERT:', 0), (' BUG:', 0), (' DEBUG:', 4)):
+            self.assertEqual(collector.query_level(word), level)
+
+    def test_call_mode_paginated_index_emit_and_continuations(self):
+        channel = 'abcdef01-2345-6789-abcd-ef0123456789'
+        sip = 'abcdef02-2345-6789-abcd-ef0123456789'
+        member = 'abcdef03-2345-6789-abcd-ef0123456789'
+        other = 'abcdef04-2345-6789-abcd-ef0123456789'
+        stamp = '2026-01-02 09:20:00 [INFO] '
+        content = (channel + ' ' + stamp + 'Processing 5511900000001 <5511900000001>->08000000000 in context public\n' +
+                   other + ' ' + stamp + 'other call\n' +
+                   channel + ' ' + stamp + 'INVITE Call-ID: ' + sip + '\n' +
+                   'target trace body\n' +
+                   stamp + 'scanner noise\n' +
+                   stamp + 'agent originate ' + channel + ' member ' + member + '\n' +
+                   stamp + member + ' member event\n' + stamp + sip + ' trace event\n')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text(content)
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}), patch.object(collector, 'QUERY_SCAN_BYTES', 80):
+                q = self.query(call={'from': '5511900000001', 'to': '08000000000'}, minLevel='info')
+                lines, phases = [], []
+                for _ in range(40):
+                    page = collector.log_query(q)
+                    self.assertEqual(page['status'], 'OK')
+                    phases.append(page['phase'])
+                    lines += page['lines']
+                    if page['phase'] == 'index':
+                        self.assertEqual(page['lines'], [])
+                        self.assertTrue(page['nextCursor'])
+                    else:
+                        self.assertTrue({channel, sip, member} <= set(page['callIds']))
+                    if page['complete']:
+                        break
+                    self.assertLessEqual(len(page['nextCursor']), 8192)
+                    q['cursor'] = page['nextCursor']
+                self.assertTrue(page['complete'])
+                self.assertGreater(phases.count('index'), 1)
+                self.assertGreater(phases.count('emit'), 1)
+                self.assertEqual(len(lines), 6)
+                self.assertIn('target trace body', lines)
+                self.assertNotIn('scanner', str(lines))
+                self.assertNotIn('other call', str(lines))
+                for filters in ({'all': ['member']}, {'exclude': ['member']}, {'minLevel': 'err'}):
+                    q = self.query(call={'from': '5511900000001'}, **filters)
+                    filtered = []
+                    for _ in range(40):
+                        page = collector.log_query(q)
+                        filtered += page['lines']
+                        if page['complete']:
+                            break
+                        q['cursor'] = page['nextCursor']
+                    if 'all' in filters:
+                        self.assertTrue(filtered)
+                        self.assertTrue(all('member' in line for line in filtered))
+                    elif 'exclude' in filters:
+                        self.assertNotIn('member', str(filtered))
+                    else:
+                        self.assertEqual(filtered, [])
+
+    def test_call_id_tokens_and_cap(self):
+        channel = 'abcdef01-2345-6789-abcd-ef0123456789'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text('2026-01-02 09:20:00 123 ' + channel + ' ' +
+                            ' '.join('callid=id-' + str(i) for i in range(40)) + '\n')
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
+                q = self.query(call={'from': '123'})
+                page = collector.log_query(q)
+                self.assertTrue(page['idsTruncated'])
+                q['cursor'] = page['nextCursor']
+                page = collector.log_query(q)
+                self.assertEqual(len(page['callIds']), 32)
+                self.assertTrue(page['idsTruncated'])
+        for prefix in ('Call-ID: ', 'i: ', 'call_id=', 'call-id=', 'callid='):
+            self.assertEqual(collector.QUERY_CALL_ID.findall(prefix + 'synthetic@example.invalid'),
+                             ['synthetic@example.invalid'])
 
     def test_scan_budget_continues_even_without_matches(self):
         with tempfile.TemporaryDirectory() as folder:

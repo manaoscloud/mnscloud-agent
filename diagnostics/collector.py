@@ -21,7 +21,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-DIAGNOSTICS_VERSION = '4.8'
+DIAGNOSTICS_VERSION = '4.9'
 DIAGNOSTICS_USER = 'mns-diagnostics'
 CONFIG_DIR = Path('/etc/mnscloud')
 FILES = ('api', 'app', 'nginx', 'workers', 'rabbitmq', 'db', 'authentication', 'openvault', 'logs', 'dns',
@@ -79,6 +79,8 @@ HIGHLIGHT = re.compile(r'(?i)\b(error|errors|failed|failure|fatal|panic|tracebac
                        r'exception|denied|refused|timed out|segfault|killed|oom)\b|'
                        r'^E: |Last failed command|Installer failed|\[ERROR\]|ERROR\[')
 REDACTED = '[REDACTED]'
+UUID_PATTERN = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+CANONICAL_UUID = re.compile(UUID_PATTERN)
 # Ordered masking rules applied to every emitted log line.
 MASKS = (
     (re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*', re.S), REDACTED),
@@ -90,7 +92,8 @@ MASKS = (
                 r'["\']?\s*(?:=|:|=>)\s*)(["\']?)[^\s"\'&,;]+'), r'\1\2' + REDACTED),
     (re.compile(r'(?i)(--(?:[\w-]*(?:pass|secret|token|key)[\w-]*)[= ]\s*)(["\']?)[^\s"\']+'),
      r'\1\2' + REDACTED),
-    (re.compile(r'\b(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}={0,2}'), REDACTED),
+    (re.compile(r'(?<![A-Za-z0-9+_-])(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}={0,2}'),
+     lambda match: match[0] if CANONICAL_UUID.fullmatch(match[0]) else REDACTED),
 )
 # ANSI sequences first, then remaining control characters (terminal injection).
 CONTROL = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]')
@@ -1637,6 +1640,11 @@ QUERY_SCAN_BYTES = 8 * 1024 * 1024
 QUERY_LINE_BYTES = 65536
 QUERY_PAGE_BYTES = 1024 * 1024
 QUERY_SECONDS = 20
+QUERY_SEEK_SLACK_SECONDS = 60
+QUERY_CALL_MAX_IDS = 32
+QUERY_LEVELS = ('err', 'warning', 'notice', 'info', 'debug')
+QUERY_UUID = re.compile(r'(?<![A-Za-z0-9+_-])' + UUID_PATTERN + r'(?![A-Za-z0-9+_-])')
+QUERY_CALL_ID = re.compile(r'(?i)(?:\b(?:call-id|i):\s*|\b(?:call_id|call-id|callid)=)([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
 ROTATION_SUFFIX = re.compile(r'(?:-[0-9]{8}-[0-9]{6}|\.[0-9]{1,14}|[-.][0-9]{4}-[0-9]{2}-[0-9]{2}(?:[-.][0-9]{2}[-.][0-9]{2}[-.][0-9]{2})?)(?:\.gz)?')
 QUERY_TIMESTAMP = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?)')
 
@@ -1672,7 +1680,7 @@ def parse_log_query(text):
     q = query_decode(text.removesuffix('\n'))
     if q == {'list': True}:
         return q
-    if set(q) - {'source', 'rotation', 'since', 'until', 'utcOffset', 'contains', 'limit', 'cursor'}:
+    if set(q) - {'source', 'rotation', 'since', 'until', 'utcOffset', 'contains', 'all', 'any', 'exclude', 'minLevel', 'call', 'limit', 'cursor'}:
         raise PermissionError('Unknown query field')
     source = q.get('source')
     if not isinstance(source, str):
@@ -1697,6 +1705,24 @@ def parse_log_query(text):
     contains = q.get('contains', '')
     if not isinstance(contains, str) or len(contains) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in contains):
         raise PermissionError('Invalid literal filter')
+    for field, maximum in (('all', 8), ('any', 16), ('exclude', 16)):
+        if field in q:
+            terms = q[field]
+            if (not isinstance(terms, list) or not 1 <= len(terms) <= maximum or
+                    any(not isinstance(t, str) or not 1 <= len(t) <= 256 or
+                        any(ord(c) < 32 or ord(c) == 127 for c in t) for t in terms)):
+                raise PermissionError('Invalid literal filters')
+    if 'minLevel' in q and q['minLevel'] not in QUERY_LEVELS:
+        raise PermissionError('Invalid minimum level')
+    if 'call' in q:
+        call = q['call']
+        if (not isinstance(call, dict) or not call or set(call) - {'from', 'to'} or
+                any(not isinstance(v, str) or not re.fullmatch(r'[0-9+*#]{3,32}', v) for v in call.values())):
+            raise PermissionError('Invalid call filter')
+        if source.startswith('journal:'):
+            raise PermissionError('Call mode needs a file source')
+        if 'any' in q:
+            raise PermissionError('Call mode cannot be combined with any')
     limit = q.get('limit', 200)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise PermissionError('Invalid page size')
@@ -1717,9 +1743,69 @@ def query_mask(text, source):
     return text
 
 
-def query_matches(text, q, stamp):
+def query_matches(text, q, stamp, level=None):
+    folded = text.casefold()
     return (stamp is not None and query_date(q['since']) <= stamp <= query_date(q['until'])
-            and q.get('contains', '').casefold() in text.casefold())
+            and all(t.casefold() in folded for t in [q.get('contains', '')] + q.get('all', []))
+            and (not q.get('any') or any(t.casefold() in folded for t in q['any']))
+            and not any(t.casefold() in folded for t in q.get('exclude', []))
+            and (level is None or 'minLevel' not in q or level <= QUERY_LEVELS.index(q['minLevel'])))
+
+
+def query_stamp(text, q):
+    match = QUERY_TIMESTAMP.search(text)
+    if match:
+        try:
+            stamp = datetime.fromisoformat(match[1].replace('Z', '+00:00'))
+            if stamp.tzinfo is None:
+                zone = datetime.fromisoformat('2000-01-01T00:00:00' + q.get('utcOffset', '+00:00')).tzinfo
+                stamp = stamp.replace(tzinfo=zone)
+            return stamp
+        except ValueError:
+            pass
+    return None
+
+
+def query_level(text):
+    for index, names in enumerate((('CONSOLE', 'ALERT', 'CRIT', 'ERR', 'ERROR', 'CRITICAL', 'BUG'),
+                                   ('WARNING',), ('NOTICE',), ('INFO', 'VERBOSE'), ('DEBUG',))):
+        if any('[' + name + ']' in text or name + '[' in text or ' ' + name + ':' in text
+               for name in names):
+            return index
+    return None
+
+
+def query_seek(stream, end, q, started):
+    # Probes are bounded independently of the scan budget. Unknown ordering falls back safely.
+    lower, upper = 0, end
+    target = query_date(q['since']).timestamp() - QUERY_SEEK_SLACK_SECONDS
+    for _ in range(40):
+        if time.monotonic() - started >= max(0, QUERY_SECONDS - 1):
+            return 0
+        if upper - lower <= 65536:
+            return lower
+        probe = (lower + upper) // 2
+        stream.seek(probe - 1)
+        if stream.read(1) != b'\n':
+            stream.readline(min(65536, end - probe))
+        boundary = stream.tell()
+        budget = min(65536, end - boundary)
+        stamp = None
+        while budget > 0:
+            line = stream.readline(budget)
+            if not line:
+                break
+            budget -= len(line)
+            stamp = query_stamp(line.decode('utf-8', errors='replace'), q)
+            if stamp:
+                break
+        if stamp is None or boundary >= upper:
+            return 0
+        if stamp.timestamp() < target:
+            lower = boundary
+        else:
+            upper = probe
+    return 0
 
 
 def query_binding(q):
@@ -1754,21 +1840,36 @@ def query_file(q):
     if cursor and cursor.get('query') != binding:
         raise PermissionError('Cursor belongs to another query')
     started = time.monotonic()
+    compressed = q.get('rotation', '').endswith('.gz')
     with query_open(path) as raw:
         info = os.fstat(raw.fileno())
-        identity = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
-        # Fail explicitly on rotation, truncation or append; never silently skip a changed source.
-        if cursor and cursor.get('identity') != identity:
+        identity = [info.st_dev, info.st_ino]
+        if compressed:
+            identity += [info.st_size, info.st_mtime_ns]
+        end = cursor.get('end', info.st_size)
+        if type(end) is not int or not 0 <= end <= 2**63 - 1:
+            raise PermissionError('Invalid snapshot end')
+        result['snapshotBytes'] = end
+        if cursor and (cursor.get('identity') != identity or info.st_size < end):
             return dict(result, status='SOURCE_CHANGED')
-        offset = cursor.get('offset', 0)
-        if type(offset) is not int or offset < 0 or offset > 2**63 - 1:
+        start = cursor.get('start', 0) if cursor or compressed else query_seek(raw, end, q, started)
+        offset = cursor.get('offset', start)
+        if any(type(v) is not int or not 0 <= v <= 2**63 - 1 for v in (start, offset)):
             raise PermissionError('Invalid cursor offset')
-        compressed = q.get('rotation', '').endswith('.gz')
+        if offset < start or (not compressed and offset > end) or (compressed and start != 0):
+            raise PermissionError('Cursor beyond file')
+        result['seekOffset'] = start
+        phase = cursor.get('phase', 'index') if 'call' in q else None
+        ids = cursor.get('ids', []) if phase else []
+        if phase and (phase not in ('index', 'emit') or not isinstance(ids, list) or
+                      len(ids) > QUERY_CALL_MAX_IDS or any(not isinstance(i, str) or
+                      not re.fullmatch(r'[A-Za-z0-9@._:+-]{1,128}', i) for i in ids)):
+            raise PermissionError('Invalid call cursor')
+        truncated = bool(cursor.get('idsTruncated', False))
         stream = gzip.GzipFile(fileobj=raw) if compressed else raw
         try:
-            # Gzip seek replays decompression with a deadline; it never allocates the whole file.
-            skipped = 0
             if compressed:
+                skipped = 0
                 while skipped < offset:
                     if time.monotonic() - started > QUERY_SECONDS:
                         return dict(result, status='COMPRESSED_SEEK_BUDGET_EXCEEDED')
@@ -1778,50 +1879,92 @@ def query_file(q):
                     skipped += len(chunk)
                 if offset and chunk[-1:] != b'\n':
                     raise PermissionError('Cursor must start at a line boundary')
-            elif offset:
-                stream.seek(offset - 1)
-                if stream.read(1) != b'\n':
-                    raise PermissionError('Cursor must start at a line boundary')
+            else:
+                for boundary in (start, offset):
+                    if boundary:
+                        raw.seek(boundary - 1)
+                        if raw.read(1) != b'\n':
+                            raise PermissionError('Cursor must start at a line boundary')
+                raw.seek(offset)
             previous = cursor.get('stamp')
             stamp = datetime.fromisoformat(previous) if isinstance(previous, str) else None
             if stamp is not None and stamp.tzinfo is None:
                 raise PermissionError('Invalid cursor timestamp')
+            level = cursor.get('level')
+            if level is not None and (type(level) is not int or not 0 <= level <= 4):
+                raise PermissionError('Invalid cursor level')
+            continuation = cursor.get('continuation') is True
             output_bytes = 0
             while result['scannedBytes'] < QUERY_SCAN_BYTES and time.monotonic() - started < QUERY_SECONDS:
                 position = stream.tell()
-                line = stream.readline(QUERY_LINE_BYTES + 1)
+                old_state = stamp, level, continuation
+                allowance = QUERY_LINE_BYTES + 1
+                if not compressed:
+                    allowance = min(allowance, end - position)
+                line = stream.readline(allowance) if allowance > 0 else b''
                 if not line:
                     result['complete'] = True
                     break
                 if len(line) > QUERY_LINE_BYTES:
                     return dict(result, status='LINE_TOO_LARGE')
                 result['scannedBytes'] += len(line)
-                text = line.decode('utf-8', errors='replace').rstrip('\r\n')
-                match = QUERY_TIMESTAMP.search(text)
-                if match:
-                    try:
-                        stamp = datetime.fromisoformat(match[1].replace('Z', '+00:00'))
-                        if stamp.tzinfo is None:
-                            zone = datetime.fromisoformat('2000-01-01T00:00:00' + q.get('utcOffset', '+00:00')).tzinfo
-                            stamp = stamp.replace(tzinfo=zone)
-                    except ValueError:
-                        stamp = None
+                text = query_mask(line.decode('utf-8', errors='replace').rstrip('\r\n'), q['source'])
+                parsed = query_stamp(text, q)
+                if parsed:
+                    stamp = parsed
+                    level = query_level(text)
+                    if stamp.timestamp() > query_date(q['until']).timestamp() + QUERY_SEEK_SLACK_SECONDS:
+                        result['complete'] = True
+                        break
+                detected = query_level(text)
+                effective_level = detected if detected is not None else level
                 if stamp is None:
                     result['unparsedLines'] += 1
-                text = query_mask(text, q['source'])
-                if query_matches(text, q, stamp):
+                folded = text.casefold()
+                linked = any(i.casefold() in folded for i in ids)
+                if phase == 'index':
+                    if linked or all(number in text for number in q['call'].values()):
+                        for identifier in QUERY_UUID.findall(text) + QUERY_CALL_ID.findall(text):
+                            if identifier not in ids:
+                                if len(ids) < QUERY_CALL_MAX_IDS:
+                                    ids.append(identifier)
+                                else:
+                                    truncated = True
+                    continue
+                selected = phase is None or linked or (parsed is None and continuation)
+                emitted = selected and query_matches(text, q, stamp, effective_level)
+                if emitted:
                     size = len(json.dumps(text).encode())
                     if output_bytes + size > QUERY_PAGE_BYTES:
                         stream.seek(position)
+                        stamp, level, continuation = old_state
                         break
                     result['lines'].append(text)
                     output_bytes += size
-                    if len(result['lines']) >= q.get('limit', 200):
-                        break
+                continuation = bool(emitted)
+                if len(result['lines']) >= q.get('limit', 200):
+                    break
+            next_offset = stream.tell()
+            if phase:
+                result.update(phase=phase, idsTruncated=truncated)
+                if phase == 'emit':
+                    result['callIds'] = sorted(ids)
+                elif result['complete']:
+                    phase, next_offset = 'emit', start
+                    stamp, level, continuation = None, None, False
+                    result['complete'] = False
             if not result['complete']:
-                result['nextCursor'] = query_encode({'query': binding, 'identity': identity,
-                    'offset': stream.tell(), 'stamp': stamp.isoformat() if stamp else None})
-            if os.fstat(raw.fileno()).st_mtime_ns != identity[3]:
+                state = {'query': binding, 'identity': identity, 'end': end, 'start': start,
+                         'offset': next_offset, 'stamp': stamp.isoformat() if stamp else None,
+                         'level': level, 'continuation': continuation}
+                if phase:
+                    state.update(phase=phase, ids=ids, idsTruncated=truncated)
+                result['nextCursor'] = query_encode(state)
+                if len(result['nextCursor']) > 8192:
+                    raise PermissionError('Cursor too large')
+            after = os.fstat(raw.fileno())
+            if after.st_size < end or (compressed and [after.st_dev, after.st_ino, after.st_size,
+                                                     after.st_mtime_ns] != identity):
                 result.update(status='SOURCE_CHANGED', complete=False, nextCursor=None)
         finally:
             if compressed:
@@ -1876,7 +2019,12 @@ def query_journal(q):
                 message = row.get('MESSAGE', '')
                 text = query_mask(message if isinstance(message, str) else '[NON_TEXT_MESSAGE]', q['source'])
                 text = stamp.isoformat() + ' ' + str(row.get('PRIORITY', '-')) + ' ' + text
-                if query_matches(text, q, stamp):
+                if stamp.timestamp() > query_date(q['until']).timestamp() + QUERY_SEEK_SLACK_SECONDS:
+                    result['complete'] = True
+                    break
+                priority = str(row.get('PRIORITY', ''))
+                level = max(0, int(priority) - 3) if priority in tuple('01234567') else None
+                if query_matches(text, q, stamp, level):
                     size = len(json.dumps(text).encode())
                     if output_bytes + size > QUERY_PAGE_BYTES:
                         break

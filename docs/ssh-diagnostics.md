@@ -274,7 +274,7 @@ This account is for investigation and does not bypass that workflow.
   `restrict` are complementary; server-wide ForceCommand can override key commands.
 - [OpenSSH server policy](https://man.openbsd.org/sshd_config).
 
-## Historical queries (diagnostics 4.3)
+## Historical queries (diagnostics 4.9)
 
 `log-query BASE64URL_JSON` reads historical matches instead of the tail. The argument is an unpadded
 base64url JSON object, not a shell expression. `{"list":true}` returns registered file sources and
@@ -284,16 +284,20 @@ tenant-facing log search API. It does not grant access to every file under `/var
 
 A query has `source` (a listed file name or `journal:<unit>`), mandatory `since` and `until`
 (RFC3339 timestamps with explicit offsets, inclusive), optional `contains` (case-insensitive literal,
-maximum 256 characters), `limit` (1–500, default 200), and `cursor`. File queries also accept
+maximum 256 characters), `all` (1–8 literals, all required), `any` (1–16 literals, at least
+one required), `exclude` (1–16 literals, none allowed), `minLevel` (`err`, `warning`, `notice`,
+`info`, `debug`, accepting that severity or higher), `call`, `limit` (1–500, default 200), and `cursor`. File queries also accept
 `rotation` (a suffix from the catalog, empty for the current file) and `utcOffset` (default `+00:00`)
 for timestamps that have no offset in the file. Specify the host's log offset deliberately; it is
 not inferred from the client's timezone. No regex, path, command, environment or shell option is
-accepted. Redaction happens **before** literal matching to avoid a secret-value search oracle.
+accepted. List terms are 1–256 characters and cannot contain control characters. `contains`
+adds one more required term; all literal comparisons ignore case. Unknown fields are rejected.
+Redaction happens **before** literal matching to avoid a secret-value search oracle.
 
 Example request (synthetic data):
 
 ```json
-{"source":"freeswitch","since":"2026-01-02T09:00:00-03:00","until":"2026-01-02T09:30:00-03:00","utcOffset":"-03:00","contains":"NO_ANSWER","limit":200}
+{"source":"freeswitch","since":"2026-01-02T09:00:00-03:00","until":"2026-01-02T09:30:00-03:00","utcOffset":"-03:00","call":{"from":"5511900000001","to":"08000000000"},"exclude":["scanner"],"minLevel":"info","limit":200}
 ```
 
 Encode JSON locally with Python's `base64.urlsafe_b64encode`, remove trailing `=`, then invoke
@@ -303,7 +307,21 @@ filters and source. A page with no matches and a cursor means continue, not “n
 maximum number of pages or historical time-window restriction. Query each catalog rotation when
 the interval spans files; file pages follow physical order, not a merged chronological sort.
 
-Per request: one query per host (nonblocking lock, `BUSY` on contention), 20-second scan budget,
+Call mode is available only for file sources. `call` accepts only `from` and/or `to`, at least
+one, each 3–32 characters from `0-9+*#`; it cannot be combined with `any`. The `index` phase
+scans the snapshot window for masked lines containing every supplied number, then collects
+channel UUIDs, other canonical UUIDs and SIP Call-IDs from those lines and later lines containing
+an already collected identifier. Supported headers are `Call-ID:` and `i:`; supported tokens are
+`call_id=`, `call-id=` and `callid=` (values up to 128 characters from `A-Za-z0-9@._:+-`).
+At most 32 identifiers are retained; `idsTruncated=true` reports overflow. Index pages return
+`lines: []` with a cursor. The `emit` phase scans the same window again, returning lines containing
+any collected identifier and directly following untimestamped continuation lines. Emitted lines
+still satisfy the time interval, `contains`, `all`, `exclude` and `minLevel`. Every emit page includes
+sorted `callIds`. Both phases are paginated and use the same per-page budgets; correlation is a
+forward scan, so identifiers appearing only before their linking line may not be discovered.
+
+Per request: encoded request at most 8193 characters (including an optional trailing newline),
+encoded cursor at most 8192 characters, one query per host (nonblocking lock, `BUSY` on contention), 20-second scan budget,
 8 MiB scanned, 1 MiB JSON-escaped message output, 500 matches, and 64 KiB per physical line. The outer
 collector deadline remains 40 seconds. Memory is bounded; the collector does not persist log data,
 create a search cache or load an entire file. Gzip rotations stream decompression; resuming requires
@@ -313,16 +331,36 @@ large recurring compressed-history searches. This query does not bypass retentio
 that were deleted.
 
 File timestamps support ISO dates with a space or `T`, optional microseconds and timezone; following
-untimestamped lines inherit the preceding timestamp across pages. `unparsedLines` counts lines with
+untimestamped lines inherit the preceding timestamp across pages. File severity recognizes
+FreeSWITCH bracketed levels, Asterisk levels and Kamailio/OpenSIPS colon levels. Untagged lines
+inherit the level of the preceding timestamped line; an unknown level passes. Journal severity
+uses `PRIORITY` (0–3 err, 4 warning, 5 notice, 6 info, 7 debug). `unparsedLines` counts lines with
 no known timestamp; these cannot be classified into the requested interval. Other date formats need
 an explicit parser addition. Lines are masked without the legacy 400-character truncation.
 `LINE_TOO_LARGE` reports an unsupported oversized line without returning a partial secret-bearing
-fragment. Standalone PEM/base64 continuation lines are suppressed. Masking remains best effort:
+fragment. Standalone PEM/base64 continuation lines are suppressed. Bare canonical UUIDs are preserved as identifiers by the long mixed-token mask, including channel
+prefixes and UUID Call-IDs. Secret assignments, Authorization/Bearer values and other secret rules
+still redact UUID values. This exception also applies to `logs-text` and `journal`.
+Masking remains best effort:
 customer identifiers can remain, so results must stay in private operational channels.
 
-File cursors bind device/inode/size/mtime and a validated line boundary. Append, rotation or rewrite
-returns `SOURCE_CHANGED` rather than pretending the old snapshot is complete; restart against the
-now-stable rotated file when needed. Missing, unsafe and unavailable sources have explicit statuses
+Uncompressed file queries snapshot device/inode and the initial byte size (`snapshotBytes`). They
+read only that snapshot: appends during and between pages are ignored. A changed device/inode or
+size below the snapshot end returns `SOURCE_CHANGED`, `complete=false`, `nextCursor=null`.
+Gzip rotations retain strict device/inode/size/mtime identity. Cursors validate line boundaries
+and bind every filter, snapshot, offset and call phase/identifier state; they grant no additional
+source access. In-place rewrites of the same-sized uncompressed inode cannot be detected.
+
+On the first uncompressed page a bounded binary timestamp seek locates a conservative start
+(`seekOffset`) using 60 seconds of slack for roughly ordered logs. It uses at most 40 probes,
+reads at most 64 KiB of timestamp candidates per probe and falls back to byte zero when the
+deadline is near or timestamps cannot be located. Probe bytes are excluded from `scannedBytes`.
+All sources, including gzip, stop early once a parsed timestamp exceeds `until` by 60 seconds.
+These optimizations assume roughly chronological logs; larger out-of-order jumps can omit events.
+
+`SOURCE_MISSING`, `SOURCE_UNAVAILABLE_OR_UNSAFE`, `JOURNAL_UNAVAILABLE`,
+`QUERY_BUDGET_EXCEEDED`, `COMPRESSED_SEEK_BUDGET_EXCEEDED`, `LINE_TOO_LARGE`,
+`SOURCE_CHANGED` and `BUSY` are explicit failure statuses
 and `complete=false`. A `status` other than `OK` is never proof of zero matches. Directory-descriptor
 walking and `O_NOFOLLOW` reject parent/final symlink races, hard links and non-regular files. Journal
 queries normalize timestamp offsets to UTC for Debian 12/systemd 252 compatibility, use native cursors (without the mutually exclusive journalctl `--since` on continuation), and kill/reap their fixed `journalctl` child on budget or error.
