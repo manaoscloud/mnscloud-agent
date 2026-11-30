@@ -48,7 +48,7 @@ python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["total"] =
 python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["status"] == "NOT_A_DATABASE_HOST"' /tmp/schema-status.json
 python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); assert v["status"] == "NOT_AN_ACCESS_GATEWAY_HOST"' /tmp/gateway-summary.json
 runuser -u mns-diagnostics -- env SSH_ORIGINAL_COMMAND='access-summary 60' /usr/local/sbin/mns-diagnostics | grep -q '"sinceMinutes": 60'
-runuser -u mns-diagnostics -- env SSH_ORIGINAL_COMMAND='mns-diagnostics versions 2>/dev/null' /usr/local/sbin/mns-diagnostics | grep -q '"diagnostics": "4.7"'
+runuser -u mns-diagnostics -- env SSH_ORIGINAL_COMMAND='mns-diagnostics versions 2>/dev/null' /usr/local/sbin/mns-diagnostics | grep -q '"diagnostics": "4.8"'
 # schema-plan (4.5): a valid tag reaches the collector through its own sudo entry; anything else is denied.
 runuser -u mns-diagnostics -- env SSH_ORIGINAL_COMMAND='schema-plan v0.1.1' /usr/local/sbin/mns-diagnostics | grep -q '"status": "NOT_A_DATABASE_HOST"'
 if runuser -u mns-diagnostics -- env SSH_ORIGINAL_COMMAND="schema-plan v1' OR '1'='1" /usr/local/sbin/mns-diagnostics 2>/tmp/plan-denied; then

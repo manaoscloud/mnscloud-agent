@@ -172,7 +172,11 @@ Deno.test("cscli calls are retried while the local API restarts after a reload",
   assertEquals(calls, 3);
 });
 
-Deno.test("a failed bouncer step reports the bouncer first and never the API key value", async () => {
+Deno.test({
+  name: "a failed bouncer step reports the bouncer first and never the API key value",
+  // The probe is a Linux shell command; Windows runners have no POSIX paths for it.
+  ignore: Deno.build.os === "windows",
+}, async () => {
   const command = crowdSecFailureDiagnosticCommand("Restart CrowdSec firewall bouncer");
   assert(command.startsWith("journalctl -u crowdsec-firewall-bouncer.service"));
   assertStringIncludes(command, "systemctl status crowdsec-firewall-bouncer.service");
