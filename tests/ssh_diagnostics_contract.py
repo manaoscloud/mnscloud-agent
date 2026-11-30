@@ -972,6 +972,80 @@ class HistoricalQueryContract(unittest.TestCase):
                     else:
                         self.assertEqual(filtered, [])
 
+    def test_call_records_sip_boundaries_filters_and_truncation(self):
+        sip = 'abcdef02-2345-6789-abcd-ef0123456789'
+        other = 'abcdef04-2345-6789-abcd-ef0123456789'
+        stamp = '2026-01-02 09:20:00 '
+        block = [stamp + '[WARNING] recv 900 bytes from udp/192.0.2.10:5060',
+                 'INVITE sip:08000000000@example.invalid SIP/2.0',
+                 'Via: SIP/2.0/UDP example.invalid',
+                 'From: <sip:5511900000001@example.invalid>;tag=x',
+                 'To: <sip:08000000000@example.invalid>',
+                 'Call-ID: ' + sip, 'CSeq: 1 INVITE']
+        unrelated = [stamp + '[WARNING] unrelated recv', 'INVITE sip:999@example.invalid SIP/2.0',
+                     'Call-ID: ' + other, 'unrelated body']
+
+        def pages(**filters):
+            q = self.query(call={'from': '5511900000001', 'to': '08000000000'}, **filters)
+            collected = []
+            for _ in range(100):
+                page = collector.log_query(q)
+                self.assertEqual(page['status'], 'OK')
+                collected.append(page)
+                if page['complete']:
+                    return collected
+                self.assertTrue(page['nextCursor'])
+                q['cursor'] = page['nextCursor']
+            self.fail('Call record pagination did not finish')
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            # This earlier record is linked only during emission; seed numbers live
+            # on different SIP lines and the Call-ID follows both of them.
+            prefix = stamp + '[WARNING] prior Call-ID: ' + sip
+            path.write_text('\n'.join([prefix] + unrelated + block + unrelated) + '\n')
+            block_bytes = sum(len(json.dumps(line).encode()) for line in block)
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}), \
+                    patch.object(collector, 'QUERY_PAGE_BYTES', block_bytes + 1):
+                for scan_bytes in (80, 10000):
+                    with patch.object(collector, 'QUERY_SCAN_BYTES', scan_bytes):
+                        result = pages()
+                    emitted = [p for p in result if p['lines']]
+                    self.assertEqual([p['lines'] for p in emitted], [[prefix], block])
+                    self.assertTrue(all(not p.get('recordTruncated') for p in result))
+                    cursor = collector.query_decode(emitted[0]['nextCursor'])
+                    # With enough scanning budget, lack of page space rewinds to
+                    # the SIP record's header, never the middle Call-ID line.
+                    if scan_bytes == 10000:
+                        self.assertEqual(cursor['offset'], path.read_bytes().index(block[0].encode()))
+                    self.assertNotIn(other, emitted[-1]['callIds'])
+                result = pages(contains='INVITE sip:', all=['Via:', 'From:', 'To:', 'CSeq:'])
+                self.assertEqual([line for p in result for line in p['lines']], block)
+                self.assertEqual([line for p in pages(exclude=['CSeq:']) for line in p['lines']], [prefix])
+                self.assertEqual([line for p in pages(minLevel='err') for line in p['lines']], [])
+                # A continuation's severity must not override its first line.
+                debug = [stamp + '[DEBUG] recv', 'Call-ID: ' + sip, '[ERR] body']
+                path.write_text('\n'.join(block + debug) + '\n')
+                self.assertEqual([line for p in pages(minLevel='warning') for line in p['lines']], block)
+                self.assertEqual([line for p in pages(limit=1) for line in p['lines']], block + debug)
+
+                # Continue matching/excluding beyond the retained prefix.
+                large = block + ['body ' + str(i) for i in range(410)] + ['omit-tail']
+                path.write_text('\n'.join(large + [prefix]) + '\n')
+                result = pages()
+                emitted = [p for p in result if p['lines']]
+                self.assertTrue(emitted[0]['recordTruncated'])
+                self.assertLessEqual(sum(len(json.dumps(line).encode()) for line in emitted[0]['lines']),
+                                     block_bytes + 1)
+                self.assertEqual(emitted[1]['lines'], [prefix])
+                self.assertEqual([line for p in pages(exclude=['omit-tail']) for line in p['lines']], [prefix])
+                with patch.object(collector, 'QUERY_PAGE_BYTES', 100000):
+                    result = pages()
+                    emitted = [p for p in result if p['lines']]
+                    self.assertEqual(emitted[0]['lines'], large[:400])
+                    self.assertTrue(emitted[0]['recordTruncated'])
+                    self.assertEqual(emitted[1]['lines'], [prefix])
+
     def test_call_id_tokens_and_cap(self):
         channel = 'abcdef01-2345-6789-abcd-ef0123456789'
         with tempfile.TemporaryDirectory() as folder:

@@ -1830,6 +1830,101 @@ def query_open(path):
     return os.fdopen(result, 'rb')
 
 
+
+def query_call_page(stream, q, result, ids, phase, end, compressed, started, stamp, level, truncated):
+    """Scan whole records; retain only a bounded masked prefix for emission."""
+    output_bytes = 0
+    terms = [q.get('contains', '').casefold()] + [t.casefold() for t in q.get('all', [])]
+    numbers = list(q['call'].values())
+    metadata_query = {k: v for k, v in q.items() if k not in ('contains', 'all', 'exclude')}
+    while result['scannedBytes'] < QUERY_SCAN_BYTES and time.monotonic() - started < QUERY_SECONDS:
+        position = stream.tell()
+        old_stamp, old_level = stamp, level
+        lines, candidates = [], []
+        size = 0
+        record_truncated = candidate_overflow = linked = excluded = False
+        found_terms, found_numbers = set(), set()
+        first = True
+        while True:
+            if time.monotonic() - started >= QUERY_SECONDS:
+                # A partial record cannot be emitted or advance the index cursor.
+                stream.seek(position)
+                return old_stamp, old_level, truncated
+            boundary = stream.tell()
+            allowance = QUERY_LINE_BYTES + 1
+            if not compressed:
+                allowance = min(allowance, end - boundary)
+            line = stream.readline(allowance) if allowance > 0 else b''
+            if not line:
+                result['complete'] = True
+                break
+            if len(line) > QUERY_LINE_BYTES:
+                result['status'] = 'LINE_TOO_LARGE'
+                return stamp, level, truncated
+            text = query_mask(line.decode('utf-8', errors='replace').rstrip('\r\n'), q['source'])
+            parsed = query_stamp(text, q)
+            if not first and parsed is not None:
+                stream.seek(boundary)
+                break
+            result['scannedBytes'] += len(line)
+            if first and parsed is not None:
+                stamp, level = parsed, query_level(text)
+                if stamp.timestamp() > query_date(q['until']).timestamp() + QUERY_SEEK_SLACK_SECONDS:
+                    result['complete'] = True
+                    return stamp, level, truncated
+            if stamp is None:
+                result['unparsedLines'] += 1
+            folded = text.casefold()
+            linked |= any(i.casefold() in folded for i in ids)
+            found_terms.update(t for t in terms if t in folded)
+            found_numbers.update(n for n in numbers if n in text)
+            excluded |= any(t.casefold() in folded for t in q.get('exclude', []))
+            if phase == 'index':
+                for identifier in QUERY_UUID.findall(text) + QUERY_CALL_ID.findall(text):
+                    if identifier not in candidates:
+                        if len(candidates) < QUERY_CALL_MAX_IDS:
+                            candidates.append(identifier)
+                        else:
+                            candidate_overflow = True
+            line_size = len(json.dumps(text).encode())
+            if not record_truncated and len(lines) < 400 and size + line_size <= QUERY_PAGE_BYTES:
+                lines.append(text)
+                size += line_size
+            else:
+                record_truncated = True
+            # A leading untimestamped line is its own record, using cursor metadata.
+            if first and parsed is None:
+                break
+            first = False
+        if first and not lines and not record_truncated:
+            break
+        if phase == 'index':
+            if linked or len(found_numbers) == len(set(numbers)):
+                truncated |= candidate_overflow
+                for identifier in candidates:
+                    if identifier not in ids:
+                        if len(ids) < QUERY_CALL_MAX_IDS:
+                            ids.append(identifier)
+                        else:
+                            truncated = True
+        elif (linked and not excluded and len(found_terms) == len(set(terms))
+              and query_matches('', metadata_query, stamp, level)):
+            if result['lines'] and (record_truncated or output_bytes + size > QUERY_PAGE_BYTES
+                                    or len(result['lines']) + len(lines) > q.get('limit', 200)):
+                stream.seek(position)
+                result['complete'] = False
+                return old_stamp, old_level, truncated
+            result['lines'].extend(lines)
+            output_bytes += size
+            if record_truncated:
+                result['recordTruncated'] = True
+            if record_truncated or len(result['lines']) >= q.get('limit', 200):
+                break
+        if result['complete']:
+            break
+    return stamp, level, truncated
+
+
 def query_file(q):
     path = LOG_FILES[q['source']]
     path = path.with_name(path.name + q.get('rotation', ''))
@@ -1895,7 +1990,12 @@ def query_file(q):
                 raise PermissionError('Invalid cursor level')
             continuation = cursor.get('continuation') is True
             output_bytes = 0
-            while result['scannedBytes'] < QUERY_SCAN_BYTES and time.monotonic() - started < QUERY_SECONDS:
+            if phase:
+                stamp, level, truncated = query_call_page(
+                    stream, q, result, ids, phase, end, compressed, started, stamp, level, truncated)
+                if result['status'] != 'OK':
+                    return result
+            while not phase and result['scannedBytes'] < QUERY_SCAN_BYTES and time.monotonic() - started < QUERY_SECONDS:
                 position = stream.tell()
                 old_state = stamp, level, continuation
                 allowance = QUERY_LINE_BYTES + 1
@@ -1920,19 +2020,7 @@ def query_file(q):
                 effective_level = detected if detected is not None else level
                 if stamp is None:
                     result['unparsedLines'] += 1
-                folded = text.casefold()
-                linked = any(i.casefold() in folded for i in ids)
-                if phase == 'index':
-                    if linked or all(number in text for number in q['call'].values()):
-                        for identifier in QUERY_UUID.findall(text) + QUERY_CALL_ID.findall(text):
-                            if identifier not in ids:
-                                if len(ids) < QUERY_CALL_MAX_IDS:
-                                    ids.append(identifier)
-                                else:
-                                    truncated = True
-                    continue
-                selected = phase is None or linked or (parsed is None and continuation)
-                emitted = selected and query_matches(text, q, stamp, effective_level)
+                emitted = query_matches(text, q, stamp, effective_level)
                 if emitted:
                     size = len(json.dumps(text).encode())
                     if output_bytes + size > QUERY_PAGE_BYTES:

@@ -309,16 +309,30 @@ the interval spans files; file pages follow physical order, not a merged chronol
 
 Call mode is available only for file sources. `call` accepts only `from` and/or `to`, at least
 one, each 3–32 characters from `0-9+*#`; it cannot be combined with `any`. The `index` phase
-scans the snapshot window for masked lines containing every supplied number, then collects
-channel UUIDs, other canonical UUIDs and SIP Call-IDs from those lines and later lines containing
-an already collected identifier. Supported headers are `Call-ID:` and `i:`; supported tokens are
-`call_id=`, `call-id=` and `callid=` (values up to 128 characters from `A-Za-z0-9@._:+-`).
+scans the snapshot window by record: a timestamped first line and its following untimestamped
+continuation lines. A leading untimestamped line is its own record, using the cursor's inherited
+timestamp. A call record contains every supplied number somewhere in its masked lines; a linked
+record contains an already collected identifier in any line. The index collects channel UUIDs,
+other canonical UUIDs and SIP Call-IDs from every line of either kind of record, including lines
+before the matching numbers or identifier. Supported headers are `Call-ID:` and `i:`; supported
+tokens are `call_id=`, `call-id=` and `callid=` (values up to 128 characters from `A-Za-z0-9@._:+-`).
 At most 32 identifiers are retained; `idsTruncated=true` reports overflow. Index pages return
-`lines: []` with a cursor. The `emit` phase scans the same window again, returning lines containing
-any collected identifier and directly following untimestamped continuation lines. Emitted lines
-still satisfy the time interval, `contains`, `all`, `exclude` and `minLevel`. Every emit page includes
-sorted `callIds`. Both phases are paginated and use the same per-page budgets; correlation is a
-forward scan, so identifiers appearing only before their linking line may not be discovered.
+`lines: []` with a cursor. The `emit` phase scans the same window again and returns the whole
+record when any line contains a collected identifier, preserving SIP request lines and headers
+that precede `Call-ID`. The time interval and `minLevel` use the timestamped first line's timestamp
+and level. Each `contains`/`all` term must occur somewhere in the record; `exclude` rejects the
+whole record if any line matches. Matching always uses masked text, including discarded overflow
+lines. Every emit page includes sorted `callIds`.
+
+Records are never split across pages: a record that does not fit the remaining byte or line budget
+resumes at its first line on the next page. A single record may exceed the requested `limit` but
+retains at most 400 lines and 1 MiB of JSON-escaped messages. Larger records emit the prefix that
+fits, alone on a page with `recordTruncated=true`; their discarded remainder is not emitted on a
+later page. The scan byte budget is checked between records so a record can finish across that
+boundary; the time deadline still applies, and an unfinished record resumes at its first line.
+Both phases are paginated; correlation is a forward scan, so identifiers appearing only in records
+before their linking record may not be discovered. Queries without `call` retain per-line matching
+and pagination.
 
 Per request: encoded request at most 8193 characters (including an optional trailing newline),
 encoded cursor at most 8192 characters, one query per host (nonblocking lock, `BUSY` on contention), 20-second scan budget,
