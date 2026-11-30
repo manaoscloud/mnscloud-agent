@@ -274,7 +274,7 @@ This account is for investigation and does not bypass that workflow.
   `restrict` are complementary; server-wide ForceCommand can override key commands.
 - [OpenSSH server policy](https://man.openbsd.org/sshd_config).
 
-## Historical queries (diagnostics 4.9)
+## Historical queries (diagnostics 4.10)
 
 `log-query BASE64URL_JSON` reads historical matches instead of the tail. The argument is an unpadded
 base64url JSON object, not a shell expression. `{"list":true}` returns registered file sources and
@@ -312,11 +312,15 @@ one, each 3–32 characters from `0-9+*#`; it cannot be combined with `any`. The
 scans the snapshot window by record: a timestamped first line and its following untimestamped
 continuation lines. A leading untimestamped line is its own record, using the cursor's inherited
 timestamp. A call record contains every supplied number somewhere in its masked lines; a linked
-record contains an already collected identifier in any line. The index collects channel UUIDs,
-other canonical UUIDs and SIP Call-IDs from every line of either kind of record, including lines
-before the matching numbers or identifier. Supported headers are `Call-ID:` and `i:`; supported
+record contains an already collected identifier in any line. For a call record, the index collects
+its leading channel UUID (at the start of its first line),
+SIP Call-IDs from any line, and canonical UUIDs only from lines containing a supplied number.
+For a linked record without all supplied numbers, it collects only the leading channel UUID and
+SIP Call-ID header values; other UUIDs and Call-ID tokens do not expand the index. Supported
+headers are `Call-ID:` and `i:`; supported
 tokens are `call_id=`, `call-id=` and `callid=` (values up to 128 characters from `A-Za-z0-9@._:+-`).
-At most 32 identifiers are retained; `idsTruncated=true` reports overflow. Index pages return
+At most 64 identifiers are retained, with a 5500-byte serialized identifier budget to keep the
+cursor within 8192 characters; `idsTruncated=true` reports either overflow. Index pages return
 `lines: []` with a cursor. The `emit` phase scans the same window again and returns the whole
 record when any line contains a collected identifier, preserving SIP request lines and headers
 that precede `Call-ID`. The time interval and `minLevel` use the timestamped first line's timestamp
