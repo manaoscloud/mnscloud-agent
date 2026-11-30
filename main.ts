@@ -17,6 +17,7 @@ import { collectOpenVaultStatus } from "./openvault-status.ts";
 import {
   blocklistCommands,
   type BlocklistEntry,
+  bouncerApiKeyCheckCommand,
   CROWDSEC_WHITELIST_PATH,
   crowdSecFailureDiagnosticCommand,
   crowdSecLevelPolicy,
@@ -25,6 +26,7 @@ import {
   crowdSecWhitelistContent,
   managedListDecisions,
   retryCrowdSecCommand,
+  usableBouncerApiKey,
 } from "./cyber-security-policy.ts";
 import { collectWebappsStatus } from "./webapps-status.ts";
 import { webappsUpdateScript } from "./webapps-update.ts";
@@ -6056,12 +6058,19 @@ async function configureCrowdSecFirewallBouncer(
     "-lc",
     `cscli bouncers list 2>/dev/null | grep -Fq ${shellQuote(staleLiteralName)}`,
   ], Math.min(timeoutMs, 10_000));
-  let apiKey = await commandText(
-    `awk -F: '/^api_key:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' ${
-      shellQuote(configPath)
-    }`,
+  let apiKey = usableBouncerApiKey(
+    await commandText(
+      `awk -F: '/^api_key:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' ${
+        shellQuote(configPath)
+      }`,
+    ),
   );
-  if (!apiKey || staleBouncer.code === 0) {
+  // A key the local API refuses (403: a package placeholder, or a key registered against another
+  // database) leaves the bouncer restarting forever with "access forbidden"; register a new one.
+  const keyRefused = apiKey
+    ? (await commandText(bouncerApiKeyCheckCommand(apiUrl, configPath))) === "403"
+    : false;
+  if (!apiKey || keyRefused || staleBouncer.code === 0) {
     const bouncerName = `mnscloud-firewall-bouncer-${hostSuffix}-${Date.now()}`;
     const keyResult = await runLocalCommand(
       "sh",

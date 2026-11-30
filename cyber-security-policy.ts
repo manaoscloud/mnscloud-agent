@@ -289,3 +289,22 @@ export function crowdSecFailureDiagnosticCommand(label: string) {
     "systemctl is-active crowdsec 2>&1 || true",
   ].join("; echo '---'; ");
 }
+
+/** The package writes a placeholder when cscli was absent at its install; that is no key. */
+export function usableBouncerApiKey(value: string) {
+  const key = value.trim().replace(/^["']|["']$/g, "");
+  return /^(<API_KEY>|\$\{API_KEY\})?$/.test(key) ? "" : key;
+}
+
+/**
+ * Prints the HTTP status the local API answers for the key in the bouncer configuration (403 means
+ * the API does not know it). The key is read from the file inside the command and sent on stdin to
+ * curl, so it never appears in argv, output or logs.
+ */
+export function bouncerApiKeyCheckCommand(apiUrl: string, configPath = CROWDSEC_BOUNCER_CONFIG_PATH) {
+  const url = `${apiUrl.replace(/\/+$/, "")}/v1/decisions?ip=127.0.0.1`;
+  return [
+    `k="$(awk -F': *' '/^api_key:/ {v=$2; gsub(/[[:space:]"'"'"']/, "", v); print v; exit}' '${configPath}')"`,
+    `printf 'X-Api-Key: %s\\n' "$k" | curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H @- '${url}'`,
+  ].join("; ");
+}

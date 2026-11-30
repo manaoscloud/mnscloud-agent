@@ -5,6 +5,7 @@ import {
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
   blocklistCommands,
+  bouncerApiKeyCheckCommand,
   blocklistDuration,
   CROWDSEC_LIST_REASON,
   CROWDSEC_REPOSITORY_KEY_FINGERPRINTS,
@@ -16,6 +17,7 @@ import {
   hostNetwork,
   managedListDecisions,
   retryCrowdSecCommand,
+  usableBouncerApiKey,
 } from "./cyber-security-policy.ts";
 
 Deno.test("levels have distinct effects", () => {
@@ -210,4 +212,36 @@ Deno.test("other CrowdSec steps keep the engine diagnostic", () => {
   const command = crowdSecFailureDiagnosticCommand("Restart CrowdSec");
   assert(command.startsWith("systemctl status crowdsec.service"));
   assert(!command.includes("crowdsec-firewall-bouncer"));
+});
+
+Deno.test("bouncer key placeholders are no key", () => {
+  for (const value of ["", "  ", "<API_KEY>", "${API_KEY}", '"<API_KEY>"']) {
+    assertEquals(usableBouncerApiKey(value), "");
+  }
+  assertEquals(usableBouncerApiKey(" abc123 "), "abc123");
+});
+
+Deno.test({
+  name: "the key check reports 403 for a refused key and never puts the key in argv",
+  ignore: Deno.build.os === "windows",
+}, async () => {
+  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, (request) =>
+    new Response("null", {
+      status: request.headers.get("x-api-key") === "GOODKEY" ? 200 : 403,
+    }));
+  const dir = await Deno.makeTempDir();
+  try {
+    const { port } = server.addr as Deno.NetAddr;
+    const path = `${dir}/bouncer.yaml`;
+    for (const [key, status] of [["GOODKEY", "200"], ["<API_KEY>", "403"], ["STALEKEY", "403"]]) {
+      await Deno.writeTextFile(path, `mode: nftables\napi_key: ${key}\n`);
+      const command = bouncerApiKeyCheckCommand(`http://127.0.0.1:${port}/`, path);
+      assert(!command.includes(key));
+      const output = await new Deno.Command("sh", { args: ["-c", command] }).output();
+      assertEquals(new TextDecoder().decode(output.stdout).trim(), status);
+    }
+  } finally {
+    await server.shutdown();
+    await Deno.remove(dir, { recursive: true });
+  }
 });
