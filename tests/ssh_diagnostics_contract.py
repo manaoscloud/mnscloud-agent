@@ -218,7 +218,7 @@ class DiagnosticsContract(unittest.TestCase):
         with patch.object(collector, 'run', side_effect=OSError), \
                 patch.object(collector, 'trusted_read', side_effect=OSError):
             result = collector.versions()
-        self.assertEqual(result['diagnostics'], '4.7')
+        self.assertEqual(result['diagnostics'], '4.8')
         for key in ('rtpengine-daemon', 'coturn', 'clickhouse-server', 'vector', 'pdns-server', 'pdns-recursor',
                     'dnsdist', 'dns_checkout_version', 'access-gateway_checkout_version', 'media_checkout_version',
                     'turn_checkout_version', 'logs_checkout_version',
@@ -267,6 +267,13 @@ class DiagnosticsContract(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(ValueError):
                 collector.trusted_read(link)
+
+    def test_cyber_security_units_are_covered(self):
+        dispatcher = (SOURCE / 'dispatcher.sh').read_text()
+        for unit in ('crowdsec', 'crowdsec-firewall-bouncer'):
+            self.assertIn(unit, collector.UNITS)
+            self.assertIn(unit + '.service', dispatcher)
+            self.assertEqual(collector.parse_journal_request(unit + ' 120'), (unit, 120, 'info'))
 
     def test_platform_modules_are_covered(self):
         dispatcher = (SOURCE / 'dispatcher.sh').read_text()

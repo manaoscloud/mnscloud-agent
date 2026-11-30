@@ -262,3 +262,30 @@ export async function retryCrowdSecCommand<T extends { code: number }>(
   }
   return result;
 }
+
+export const CROWDSEC_BOUNCER_CONFIG_PATH = "/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml";
+
+/**
+ * Read-only shell diagnostic attached to a failed CrowdSec install step. A failed firewall bouncer
+ * step reports the bouncer's own status, journal and API key state (never the key), first, so the
+ * part that explains the failure survives the truncated job message; other CrowdSec steps report
+ * the CrowdSec engine.
+ */
+export function crowdSecFailureDiagnosticCommand(label: string) {
+  const engine = [
+    "systemctl status crowdsec.service --no-pager -l 2>&1 || true",
+    "journalctl -u crowdsec.service -n 80 --no-pager 2>&1 || true",
+    "crowdsec -t 2>&1 || true",
+    "find /etc/crowdsec -maxdepth 3 -type f \\( -path '*/mnscloud/*' -o -name 'mnscloud-profile.yaml' \\) -print 2>/dev/null || true",
+  ];
+  if (!/firewall bouncer/i.test(label)) return engine.join("; echo '---'; ");
+  const config = CROWDSEC_BOUNCER_CONFIG_PATH;
+  return [
+    "journalctl -u crowdsec-firewall-bouncer.service -n 40 --no-pager -o cat 2>&1 || true",
+    // Key state only: empty, the package placeholder, or set. The value is never printed.
+    `awk -F': *' '/^api_key:/ {v=$2; gsub(/[[:space:]"'"'"']/, "", v); s=(v=="" ? "empty" : (v ~ /^(<API_KEY>|\\$\\{API_KEY\\})$/ ? "placeholder" : "set")); print "bouncer api_key: " s; f=1} /^(api_url|mode):/ {print} END {if (!f) print "bouncer api_key: missing"}' ${config} 2>&1 || true`,
+    "systemctl status crowdsec-firewall-bouncer.service --no-pager -l -n 0 2>&1 || true",
+    "cscli bouncers list -o human 2>&1 | head -n 20 || true",
+    "systemctl is-active crowdsec 2>&1 || true",
+  ].join("; echo '---'; ");
+}

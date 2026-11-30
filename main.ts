@@ -18,6 +18,7 @@ import {
   blocklistCommands,
   type BlocklistEntry,
   CROWDSEC_WHITELIST_PATH,
+  crowdSecFailureDiagnosticCommand,
   crowdSecLevelPolicy,
   crowdSecLevelSelection,
   crowdSecRepositorySetupScript,
@@ -5915,15 +5916,7 @@ async function runInstallStep(
   const diagnostic = result.code !== 0 && label.includes("CrowdSec")
     ? await runLocalCommand(
       "sh",
-      [
-        "-lc",
-        [
-          "systemctl status crowdsec.service --no-pager -l 2>&1 || true",
-          "journalctl -u crowdsec.service -n 80 --no-pager 2>&1 || true",
-          "crowdsec -t 2>&1 || true",
-          "find /etc/crowdsec -maxdepth 3 -type f \\( -path '*/mnscloud/*' -o -name 'mnscloud-profile.yaml' \\) -print 2>/dev/null || true",
-        ].join("; echo '---'; "),
-      ],
+      ["-lc", crowdSecFailureDiagnosticCommand(label)],
       20_000,
     )
     : null;

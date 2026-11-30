@@ -22,7 +22,7 @@ collector() {
 case "$COMMAND" in
   help|"")
     printf '%s\n' \
-      "Allowed diagnostic commands (diagnostics 4.7):" \
+      "Allowed diagnostic commands (diagnostics 4.8):" \
       "  identity" \
       "  memory" \
       "  disk" \
@@ -110,6 +110,8 @@ case "$COMMAND" in
       pdns-recursor.service \
       dnsdist.service \
       mnscloud-access-gateway.service \
+      crowdsec.service \
+      crowdsec-firewall-bouncer.service \
       'mnscloud-*'
     ;;
   config|config-check|logs|logs-text|versions|connectivity|asterisk-odbc|artifacts|health|agent|host|network|timers|edge|log-usage|storage|voip-summary|gateway-summary|schema-status)
