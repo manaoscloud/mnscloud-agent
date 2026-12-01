@@ -77,6 +77,123 @@ Deno.test("HTTP deadline covers a stalled response body and cancels it", async (
   }
 });
 
+const HTTP_TIMEOUT_MS = 30;
+const HTTP_GRACE_MS = 150;
+
+async function withinHttpDeadline<T>(operation: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const started = performance.now();
+  try {
+    return await Promise.race([
+      operation(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("withResponse did not settle within its deadline and grace.")),
+          HTTP_TIMEOUT_MS + HTTP_GRACE_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    assert(performance.now() - started < HTTP_TIMEOUT_MS + HTTP_GRACE_MS);
+  }
+}
+
+Deno.test("HTTP deadline settles when headers never arrive and fetch ignores abort", async () => {
+  const original = globalThis.fetch;
+  let signal: AbortSignal | null | undefined;
+  globalThis.fetch = (_input, init) => {
+    signal = init?.signal;
+    return new Promise<Response>(() => {});
+  };
+  try {
+    const error = await assertRejects(
+      () =>
+        withinHttpDeadline(() =>
+          withResponse("https://example.invalid", {}, HTTP_TIMEOUT_MS, readJson)
+        ),
+      DOMException,
+      "timed out",
+    );
+    assertEquals(error.name, "TimeoutError");
+    assert(signal?.aborted);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("HTTP deadline settles when the JSON body stalls and ignores abort", async () => {
+  const original = globalThis.fetch;
+  let body!: ReadableStreamDefaultController<Uint8Array>;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            body = controller;
+            controller.enqueue(new TextEncoder().encode('{"unfinished":'));
+          },
+        }),
+      ),
+    );
+  try {
+    const error = await assertRejects(
+      () =>
+        withinHttpDeadline(() =>
+          withResponse("https://example.invalid", {}, HTTP_TIMEOUT_MS, readJson)
+        ),
+      DOMException,
+      "timed out",
+    );
+    assertEquals(error.name, "TimeoutError");
+  } finally {
+    body.error(new Error("Test cleanup"));
+    globalThis.fetch = original;
+  }
+});
+
+Deno.test("HTTP cleanup never waits for body cancel or changes the consumer outcome", async () => {
+  const original = globalThis.fetch;
+  let cancellations = 0;
+  globalThis.fetch = () => {
+    const response = new Response(null, { status: 502 });
+    Object.defineProperty(response, "body", {
+      value: {
+        cancel() {
+          cancellations++;
+          return new Promise<void>(() => {});
+        },
+      },
+    });
+    return Promise.resolve(response);
+  };
+  try {
+    assertEquals(
+      await withinHttpDeadline(() =>
+        withResponse("https://example.invalid", {}, HTTP_TIMEOUT_MS, () => Promise.resolve("ok"))
+      ),
+      "ok",
+    );
+    const statusError = new Error("HTTP 502");
+    assertEquals(
+      await assertRejects(() =>
+        withinHttpDeadline(() =>
+          withResponse(
+            "https://example.invalid",
+            {},
+            HTTP_TIMEOUT_MS,
+            () => Promise.reject(statusError),
+          )
+        )
+      ),
+      statusError,
+    );
+    assertEquals(cancellations, 2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 Deno.test("JSON responses are bounded before decoding", async () => {
   const response = new Response(
     new ReadableStream<Uint8Array>({
