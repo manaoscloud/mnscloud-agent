@@ -68,15 +68,30 @@ export async function withResponse<T>(
   consume: (response: Response) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let response: Response | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new DOMException(`HTTP request timed out after ${timeoutMs}ms.`, "TimeoutError"));
+      controller.abort();
+    }, timeoutMs);
+  });
+  const operation = async () => {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    try {
+      // A fetch that ignores abort may return after the deadline.
+      controller.signal.throwIfAborted();
+      return await consume(response);
+    } finally {
+      // Cleanup must not hold the caller (or a polling lane) indefinitely.
+      void response.body?.cancel().catch(() => undefined);
+    }
+  };
   try {
-    response = await fetch(url, { ...init, signal: controller.signal });
-    return await consume(response);
+    // Abort alone cannot guarantee that fetch or a transformed body settles.
+    return await Promise.race([operation(), deadline]);
   } finally {
-    controller.abort();
-    await response?.body?.cancel().catch(() => undefined);
     clearTimeout(timer);
+    controller.abort();
   }
 }
 
