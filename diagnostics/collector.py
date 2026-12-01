@@ -21,7 +21,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-DIAGNOSTICS_VERSION = '4.10'
+DIAGNOSTICS_VERSION = '4.11'
 DIAGNOSTICS_USER = 'mns-diagnostics'
 CONFIG_DIR = Path('/etc/mnscloud')
 FILES = ('api', 'app', 'nginx', 'workers', 'rabbitmq', 'db', 'authentication', 'openvault', 'logs', 'dns',
@@ -1646,8 +1646,22 @@ QUERY_CALL_MAX_IDS = 64
 QUERY_CALL_ID_BYTES = 5500
 QUERY_LEVELS = ('err', 'warning', 'notice', 'info', 'debug')
 QUERY_UUID = re.compile(r'(?<![A-Za-z0-9+_-])' + UUID_PATTERN + r'(?![A-Za-z0-9+_-])')
-QUERY_CALL_HEADER = re.compile(r'(?i)\b(?:call-id|i):\s*([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
-QUERY_CALL_ID = re.compile(r'(?i)(?:\b(?:call-id|i):\s*|\b(?:call_id|call-id|callid)=)([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
+QUERY_CALL_HEADER = re.compile(r'(?i)^\s*(?:call-id|i):\s*([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
+QUERY_CALL_ID = re.compile(r'(?i)\b(?:call_id|call-id|callid)=([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
+QUERY_SIP_TRACE = re.compile(r'\b(?:recv \d+ bytes from|send \d+ bytes to)\s', re.I)
+QUERY_SIP_START = re.compile(r'^\s*(?:([A-Z]+)\s+\S+\s+SIP/2\.0|SIP/2\.0\s+\d{3}\b)', re.I)
+QUERY_SIP_CSEQ = re.compile(r'^\s*CSeq:\s*\d+\s+([A-Z]+)\b', re.I)
+QUERY_SIP_IGNORED = frozenset(('OPTIONS', 'REGISTER', 'SUBSCRIBE', 'NOTIFY', 'PUBLISH', 'MESSAGE'))
+
+
+def query_call_identifier(identifier):
+    """Reject numeric counters, placeholders and short fragments before indexing."""
+    return (8 <= len(identifier) <= 128 and not identifier.isdigit()
+            and identifier.casefold().strip('()[]<>') not in
+            ('null', 'none', 'nil', 'undefined', 'redacted', 'masked')
+            and re.fullmatch(r'[A-Za-z0-9@._:+-]+', identifier) is not None)
+
+
 ROTATION_SUFFIX = re.compile(r'(?:-[0-9]{8}-[0-9]{6}|\.[0-9]{1,14}|[-.][0-9]{4}-[0-9]{2}-[0-9]{2}(?:[-.][0-9]{2}[-.][0-9]{2}[-.][0-9]{2})?)(?:\.gz)?')
 QUERY_TIMESTAMP = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?)')
 
@@ -1845,8 +1859,10 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
         position = stream.tell()
         old_stamp, old_level = stamp, level
         lines = []
-        candidates = {'call': [], 'linked': []}
-        candidate_overflow = {'call': False, 'linked': False}
+        candidates = {'call': [], 'linked': [], 'sip': []}
+        candidate_overflow = {'call': False, 'linked': False, 'sip': False}
+        sip_block = sip_ignored = False
+        line_index = 0
         size = 0
         record_truncated = linked = excluded = False
         found_terms, found_numbers = set(), set()
@@ -1886,18 +1902,30 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
             found_numbers.update(n for n in numbers if n in text)
             excluded |= any(t.casefold() in folded for t in q.get('exclude', []))
             if phase == 'index':
+                if first:
+                    sip_block = bool(QUERY_SIP_TRACE.search(text))
+                start = QUERY_SIP_START.match(text) if sip_block or line_index == 1 else None
+                if start:
+                    sip_block = True
+                cseq = QUERY_SIP_CSEQ.match(text)
+                sip_ignored |= bool((start and start.group(1) and
+                                     start.group(1).upper() in QUERY_SIP_IGNORED) or
+                                    (cseq and cseq.group(1).upper() in QUERY_SIP_IGNORED))
                 leading = QUERY_UUID.match(text) if first else None
-                shared = ([leading.group()] if leading else []) + QUERY_CALL_HEADER.findall(text)
-                call_only = QUERY_CALL_ID.findall(text)
+                shared = [leading.group()] if leading else []
+                call_only = QUERY_CALL_ID.findall(text) if not sip_block else []
                 if any(n in text for n in numbers):
                     call_only += QUERY_UUID.findall(text)
-                for kind, identifiers in (('call', shared + call_only), ('linked', shared)):
+                headers = QUERY_CALL_HEADER.findall(text) if sip_block else []
+                for kind, identifiers in (('call', shared + call_only), ('linked', shared),
+                                          ('sip', headers)):
                     for identifier in identifiers:
-                        if identifier not in candidates[kind]:
+                        if query_call_identifier(identifier) and identifier not in candidates[kind]:
                             if len(candidates[kind]) < QUERY_CALL_MAX_IDS:
                                 candidates[kind].append(identifier)
                             else:
                                 candidate_overflow[kind] = True
+                line_index += 1
             line_size = len(json.dumps(text).encode())
             if not record_truncated and len(lines) < 400 and size + line_size <= QUERY_PAGE_BYTES:
                 lines.append(text)
@@ -1911,10 +1939,11 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
         if first and not lines and not record_truncated:
             break
         if phase == 'index':
-            if linked or len(found_numbers) == len(set(numbers)):
+            # Decide only after CSeq: responses reveal their method after Call-ID.
+            if not (sip_block and sip_ignored) and (linked or len(found_numbers) == len(set(numbers))):
                 kind = 'call' if len(found_numbers) == len(set(numbers)) else 'linked'
-                truncated |= candidate_overflow[kind]
-                for identifier in candidates[kind]:
+                truncated |= candidate_overflow[kind] or candidate_overflow['sip']
+                for identifier in candidates[kind] + candidates['sip']:
                     if identifier not in ids:
                         if (len(ids) < QUERY_CALL_MAX_IDS and
                                 id_bytes + len(identifier) + 3 <= QUERY_CALL_ID_BYTES):
