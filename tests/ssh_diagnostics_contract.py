@@ -218,7 +218,7 @@ class DiagnosticsContract(unittest.TestCase):
         with patch.object(collector, 'run', side_effect=OSError), \
                 patch.object(collector, 'trusted_read', side_effect=OSError):
             result = collector.versions()
-        self.assertEqual(result['diagnostics'], '4.11')
+        self.assertEqual(result['diagnostics'], '4.12')
         for key in ('rtpengine-daemon', 'coturn', 'clickhouse-server', 'vector', 'pdns-server', 'pdns-recursor',
                     'dnsdist', 'dns_checkout_version', 'access-gateway_checkout_version', 'media_checkout_version',
                     'turn_checkout_version', 'logs_checkout_version',
@@ -1045,6 +1045,63 @@ class HistoricalQueryContract(unittest.TestCase):
                     self.assertEqual(emitted[0]['lines'], large[:400])
                     self.assertTrue(emitted[0]['recordTruncated'])
                     self.assertEqual(emitted[1]['lines'], [prefix])
+
+    def test_call_untimestamped_sip_trace_records(self):
+        channel = 'abcdef01-2345-6789-abcd-ef0123456789'
+        target_id = 'target@example.invalid'
+        seed = (channel + ' 2026-01-02 09:20:00 [WARNING] '
+                'Processing 5511900000001 -> 08000000000')
+
+        def block(direction, start, identifier, method):
+            peer = 'from' if direction == 'recv' else 'to'
+            return [f'{direction} 900 bytes {peer} udp/[192.0.2.10]:5060 at 23:59:59.999999:',
+                    start, 'Via: SIP/2.0/UDP example.invalid',
+                    'From: <sip:5511900000001@example.invalid>;tag=x',
+                    'To: <sip:08000000000@example.invalid>',
+                    'Call-ID: ' + identifier, 'CSeq: 1 ' + method, '']
+
+        options = block('recv', 'OPTIONS sip:example.invalid SIP/2.0',
+                        'keepalive@example.invalid', 'OPTIONS')
+        scanner = block('send', 'SIP/2.0 404 Not Found', 'scanner@example.invalid', 'INVITE')
+        # The scanner has neither target number, even though it follows the seed.
+        scanner[3:5] = ['From: <sip:scanner@example.invalid>', 'To: <sip:probe@example.invalid>']
+        invite = block('recv', 'INVITE sip:08000000000@example.invalid SIP/2.0', target_id, 'INVITE')
+        response = block('send', 'SIP/2.0 200 OK', target_id, 'INVITE')
+        internals = ['nta.c:123 unrelated internal', 'tport.c:456 unrelated transport',
+                     'nua_stack.c:789 unrelated state']
+        linked_internal = 'nta.c:321 linked ' + target_id
+        content = [seed] + options + scanner + invite + internals + response + [linked_internal, 'unrelated tail']
+
+        def pages(**filters):
+            q = self.query(call={'from': '5511900000001', 'to': '08000000000'}, **filters)
+            results = []
+            for _ in range(100):
+                page = collector.log_query(q)
+                self.assertEqual(page['status'], 'OK')
+                results.append(page)
+                if page['complete']:
+                    return results
+                self.assertTrue(page['nextCursor'])
+                q['cursor'] = page['nextCursor']
+            self.fail('Untimestamped SIP pagination did not finish')
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text('\n'.join(content) + '\n')
+            with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
+                for scan_bytes in (80, 10000):
+                    with self.subTest(scan_bytes=scan_bytes), \
+                            patch.object(collector, 'QUERY_SCAN_BYTES', scan_bytes):
+                        result = pages(limit=1, minLevel='warning')
+                        self.assertEqual([p['lines'] for p in result if p['lines']],
+                                         [[seed], invite, response, [linked_internal]])
+                        self.assertEqual(set(result[-1]['callIds']), {channel, target_id})
+                self.assertEqual([line for p in pages(minLevel='err') for line in p['lines']], [])
+                self.assertEqual([line for p in pages(contains='Via:', all=['200 OK'])
+                                  for line in p['lines']], response)
+                # Non-call matching continues to operate on individual lines.
+                plain = collector.log_query(self.query(contains='Via:', limit=200))
+                self.assertEqual(plain['lines'], ['Via: SIP/2.0/UDP example.invalid'] * 4)
 
     def test_call_debug_noise_does_not_expand_linked_identifiers(self):
         channel = 'abcdef01-2345-6789-abcd-ef0123456789'

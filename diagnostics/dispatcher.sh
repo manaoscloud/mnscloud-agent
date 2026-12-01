@@ -22,7 +22,7 @@ collector() {
 case "$COMMAND" in
   help|"")
     printf '%s\n' \
-      "Allowed diagnostic commands (diagnostics 4.11):" \
+      "Allowed diagnostic commands (diagnostics 4.12):" \
       "  identity" \
       "  memory" \
       "  disk" \
