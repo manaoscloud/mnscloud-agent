@@ -274,7 +274,7 @@ This account is for investigation and does not bypass that workflow.
   `restrict` are complementary; server-wide ForceCommand can override key commands.
 - [OpenSSH server policy](https://man.openbsd.org/sshd_config).
 
-## Historical queries (diagnostics 4.10)
+## Historical queries (diagnostics 4.11)
 
 `log-query BASE64URL_JSON` reads historical matches instead of the tail. The argument is an unpadded
 base64url JSON object, not a shell expression. `{"list":true}` returns registered file sources and
@@ -313,12 +313,18 @@ scans the snapshot window by record: a timestamped first line and its following 
 continuation lines. A leading untimestamped line is its own record, using the cursor's inherited
 timestamp. A call record contains every supplied number somewhere in its masked lines; a linked
 record contains an already collected identifier in any line. For a call record, the index collects
-its leading channel UUID (at the start of its first line),
-SIP Call-IDs from any line, and canonical UUIDs only from lines containing a supplied number.
-For a linked record without all supplied numbers, it collects only the leading channel UUID and
-SIP Call-ID header values; other UUIDs and Call-ID tokens do not expand the index. Supported
-headers are `Call-ID:` and `i:`; supported
-tokens are `call_id=`, `call-id=` and `callid=` (values up to 128 characters from `A-Za-z0-9@._:+-`).
+its leading channel UUID (at the start of its first line), channel tokens (`call_id=`,
+`call-id=` and `callid=`), eligible SIP Call-ID headers, and canonical UUIDs only from lines
+containing a supplied number. For a linked record without all supplied numbers, it collects
+only the leading channel UUID and eligible SIP Call-ID headers; other UUIDs and Call-ID tokens
+do not expand the index. Identifiers must be 8–128 characters from `A-Za-z0-9@._:+-`, cannot
+be entirely numeric, and cannot be null-like placeholders or masked values such as `[REDACTED]`.
+SIP headers must start a line (after optional whitespace) with `Call-ID:` or compact `i:`.
+They are accepted only in a SIP block: a record starting with a FreeSWITCH `recv N bytes from`
+or `send N bytes to` trace header, or whose second line is a SIP request/status line.
+Arbitrary `call-id:`/`i:` substrings in log sentences are not headers. A SIP block contributes
+no identifiers if either its request method or its `CSeq` method is `OPTIONS`, `REGISTER`,
+`SUBSCRIBE`, `NOTIFY`, `PUBLISH` or `MESSAGE`, including responses to those methods.
 At most 64 identifiers are retained, with a 5500-byte serialized identifier budget to keep the
 cursor within 8192 characters; `idsTruncated=true` reports either overflow. Index pages return
 `lines: []` with a cursor. The `emit` phase scans the same window again and returns the whole

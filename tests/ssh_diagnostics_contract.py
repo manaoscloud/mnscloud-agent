@@ -218,7 +218,7 @@ class DiagnosticsContract(unittest.TestCase):
         with patch.object(collector, 'run', side_effect=OSError), \
                 patch.object(collector, 'trusted_read', side_effect=OSError):
             result = collector.versions()
-        self.assertEqual(result['diagnostics'], '4.10')
+        self.assertEqual(result['diagnostics'], '4.11')
         for key in ('rtpengine-daemon', 'coturn', 'clickhouse-server', 'vector', 'pdns-server', 'pdns-recursor',
                     'dnsdist', 'dns_checkout_version', 'access-gateway_checkout_version', 'media_checkout_version',
                     'turn_checkout_version', 'logs_checkout_version',
@@ -923,7 +923,7 @@ class HistoricalQueryContract(unittest.TestCase):
         stamp = '2026-01-02 09:20:00 [INFO] '
         content = (channel + ' ' + stamp + 'Processing 5511900000001 <5511900000001>->08000000000 in context public\n' +
                    other + ' ' + stamp + 'other call\n' +
-                   channel + ' ' + stamp + 'INVITE Call-ID: ' + sip + '\n' +
+                   channel + ' ' + stamp + 'recv 400 bytes from udp/192.0.2.10:5060\nCall-ID: ' + sip + '\n' +
                    'target trace body\n' +
                    stamp + 'scanner noise\n' +
                    member + ' ' + stamp + 'agent originate ' + channel + ' member' + '\n' +
@@ -951,7 +951,7 @@ class HistoricalQueryContract(unittest.TestCase):
                 self.assertTrue(page['complete'])
                 self.assertGreater(phases.count('index'), 1)
                 self.assertGreater(phases.count('emit'), 1)
-                self.assertEqual(len(lines), 6)
+                self.assertEqual(len(lines), 7)
                 self.assertIn('target trace body', lines)
                 self.assertNotIn('scanner', str(lines))
                 self.assertNotIn('other call', str(lines))
@@ -1060,6 +1060,7 @@ class HistoricalQueryContract(unittest.TestCase):
         target += [channel + ' ' + stamp + 'session ' + value + ' callid=noise-' + str(i)
                    for i, value in enumerate(noise)]
         target += [member + ' ' + stamp + 'bridge ' + channel,
+                   'INVITE sip:service@example.invalid SIP/2.0',
                    'i: member@example.invalid',
                    stamp + 'target@example.invalid SIP event',
                    stamp + 'member@example.invalid SIP event',
@@ -1087,6 +1088,83 @@ class HistoricalQueryContract(unittest.TestCase):
                 self.assertEqual(set(page['callIds']),
                                  {channel, member, numbered, 'target@example.invalid',
                                   'member@example.invalid'})
+
+    def test_call_synthetic_debug_sip_noise(self):
+        channel = 'abcdef01-2345-6789-abcd-ef0123456789'
+        member = 'abcdef02-2345-6789-abcd-ef0123456789'
+        agent = 'abcdef03-2345-6789-abcd-ef0123456789'
+        other = 'abcdef04-2345-6789-abcd-ef0123456789'
+        sip = 'a84b4c76e66710@pbx.example.invalid'
+        stamp = '2026-01-02 09:20:00 [DEBUG] '
+
+        def block(method, identifier, target=False, response=None, compact=False):
+            start = ('SIP/2.0 ' + response if response else
+                     method + ' sip:08000000000@example.invalid SIP/2.0')
+            trace = ('send 400 bytes to udp/198.51.100.10:5060' if response else
+                     'recv 400 bytes from udp/192.0.2.10:5060')
+            return [stamp + trace, start,
+                    'From: <sip:' + ('5511900000001' if target else 'service') + '@example.invalid>',
+                    'To: <sip:08000000000@example.invalid>',
+                    ('  i: ' if compact else 'Call-ID: ') + identifier,
+                    'CSeq: 1 ' + method, 'Max-Forwards: 70', 'Content-Length: 0', '']
+
+        expected = [channel + ' ' + stamp + 'Processing 5511900000001 -> 08000000000',
+                    member + ' ' + stamp + 'bridge ' + channel,
+                    agent + ' ' + stamp + 'agent originate member ' + member]
+        content = list(expected)
+        for index, (method, response) in enumerate([
+                ('INVITE', None), ('INVITE', '100 Trying'), ('INVITE', '183 Session Progress'),
+                ('INVITE', '200 OK'), ('ACK', None), ('BYE', None)]):
+            stamp = f'2026-01-02 09:20:{index * 3:02d} [DEBUG] '
+            # Keepalives and unsolicited dialogs can mention the queried numbers.
+            for noise_method in ('OPTIONS', 'REGISTER', 'SUBSCRIBE', 'NOTIFY', 'PUBLISH', 'MESSAGE'):
+                request = block(noise_method, noise_method.lower() + '-noise-' + str(index), True)
+                # Request method alone must reject the block, even without CSeq.
+                content += [line for line in request if not line.startswith('CSeq:')]
+                content += block(noise_method, noise_method.lower() + '-reply-' + str(index), True,
+                                 '200 OK')
+            content += block('INVITE', 'scanner-dialog-' + str(index))
+            content += block('INVITE', 'scanner-dialog-' + str(index), response='404 Not Found')
+            content += [other + ' ' + stamp + 'other call callid=other-dialog@example.invalid']
+            target = block(method, sip, index == 0, response, compact=index == 4)
+            content += target
+            expected += target
+        for value in ('1', '123456789012', '(null)', '[REDACTED]', 'undefined', 'short'):
+            line = channel + ' ' + stamp + '5511900000001 08000000000 callid=' + value
+            content.append(line)
+            expected.append(line)
+        for suffix in ('sending invite call-id: (null)', 'i: sentence-noise@example.invalid',
+                       'call-id: sentence-noise@example.invalid',
+                       'callid=linked-noise@example.invalid'):
+            numbers = '' if suffix.startswith('callid=') else '5511900000001 08000000000 '
+            line = agent + ' ' + stamp + numbers + suffix
+            content.append(line)
+            expected.append(line)
+        content += [stamp + 'sentence-noise@example.invalid unrelated',
+                    stamp + 'linked-noise@example.invalid unrelated']
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'log'
+            path.write_text('\n'.join(content) + '\n')
+            for scan_bytes in (200, 1000):
+                with self.subTest(scan_bytes=scan_bytes), \
+                        patch.dict(collector.LOG_FILES, {'freeswitch': path}), \
+                        patch.object(collector, 'QUERY_SCAN_BYTES', scan_bytes):
+                    q = self.query(call={'from': '5511900000001', 'to': '08000000000'}, limit=20)
+                    lines, phases = [], []
+                    for _ in range(400):
+                        page = collector.log_query(q)
+                        self.assertEqual(page['status'], 'OK')
+                        self.assertFalse(page['idsTruncated'])
+                        lines.extend(page['lines'])
+                        phases.append(page['phase'])
+                        if page['complete']:
+                            break
+                        q['cursor'] = page['nextCursor']
+                    self.assertTrue(page['complete'])
+                    self.assertGreater(phases.count('index'), 1)
+                    self.assertGreater(phases.count('emit'), 1)
+                    self.assertEqual(set(page['callIds']), {channel, member, agent, sip})
+                    self.assertEqual(lines, expected)
 
     def test_call_cursor_with_64_canonical_ids(self):
         ids = [f'12345678-1234-1234-1234-{i:012d}' for i in range(64)]
@@ -1130,7 +1208,7 @@ class HistoricalQueryContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'log'
             path.write_text('2026-01-02 09:20:00 123 ' + channel + ' ' +
-                            ' '.join('callid=id-' + str(i) for i in range(80)) + '\n')
+                            ' '.join('callid=synthetic-id-' + str(i) for i in range(80)) + '\n')
             with patch.dict(collector.LOG_FILES, {'freeswitch': path}):
                 q = self.query(call={'from': '123'})
                 page = collector.log_query(q)
@@ -1139,9 +1217,21 @@ class HistoricalQueryContract(unittest.TestCase):
                 page = collector.log_query(q)
                 self.assertEqual(len(page['callIds']), 64)
                 self.assertTrue(page['idsTruncated'])
-        for prefix in ('Call-ID: ', 'i: ', 'call_id=', 'call-id=', 'callid='):
+        for prefix in ('call_id=', 'call-id=', 'callid='):
             self.assertEqual(collector.QUERY_CALL_ID.findall(prefix + 'synthetic@example.invalid'),
                              ['synthetic@example.invalid'])
+
+    def test_call_identifier_hygiene_and_header_anchors(self):
+        for value in ('1', '12345678', 'short', '(null)', '[REDACTED]', 'undefined',
+                      'UNDEFINED', '<masked>', 'x' * 129):
+            self.assertFalse(collector.query_call_identifier(value), value)
+        for value in ('abcdefgh', 'a84b4c76e66710@pbx.example.invalid'):
+            self.assertTrue(collector.query_call_identifier(value), value)
+        for prefix in ('Call-ID: ', '  i: ', '\tCALL-ID: '):
+            self.assertEqual(collector.QUERY_CALL_HEADER.findall(prefix + 'synthetic@example.invalid'),
+                             ['synthetic@example.invalid'])
+        for prefix in ('sending invite call-id: ', 'arbitrary i: '):
+            self.assertEqual(collector.QUERY_CALL_HEADER.findall(prefix + 'synthetic@example.invalid'), [])
 
     def test_scan_budget_continues_even_without_matches(self):
         with tempfile.TemporaryDirectory() as folder:
