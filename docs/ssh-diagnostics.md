@@ -274,7 +274,7 @@ This account is for investigation and does not bypass that workflow.
   `restrict` are complementary; server-wide ForceCommand can override key commands.
 - [OpenSSH server policy](https://man.openbsd.org/sshd_config).
 
-## Historical queries (diagnostics 4.11)
+## Historical queries (diagnostics 4.12)
 
 `log-query BASE64URL_JSON` reads historical matches instead of the tail. The argument is an unpadded
 base64url JSON object, not a shell expression. `{"list":true}` returns registered file sources and
@@ -310,9 +310,15 @@ the interval spans files; file pages follow physical order, not a merged chronol
 Call mode is available only for file sources. `call` accepts only `from` and/or `to`, at least
 one, each 3–32 characters from `0-9+*#`; it cannot be combined with `any`. The `index` phase
 scans the snapshot window by record: a timestamped first line and its following untimestamped
-continuation lines. A leading untimestamped line is its own record, using the cursor's inherited
-timestamp. A call record contains every supplied number somewhere in its masked lines; a linked
-record contains an already collected identifier in any line. For a call record, the index collects
+continuation lines. In both phases, a FreeSWITCH `recv N bytes from` or `send N bytes to`
+trace header starts a new record even without a full timestamp, inheriting the previous
+record's timestamp and level (the header's time of day does not override them). Its following
+untimestamped SIP lines stay together until the next timestamped line, trace header, or Sofia
+internal line starting with `<file>.c:<line> ` (such as `nta.c`, `tport.c`, or `nua_stack.c`).
+These internal lines and other leading untimestamped lines are standalone records with inherited
+metadata, emitted only when they contain a collected identifier. A call record contains every
+supplied number somewhere in its masked lines; a linked record contains an already collected
+identifier in any line. For a call record, the index collects
 its leading channel UUID (at the start of its first line), channel tokens (`call_id=`,
 `call-id=` and `callid=`), eligible SIP Call-ID headers, and canonical UUIDs only from lines
 containing a supplied number. For a linked record without all supplied numbers, it collects
@@ -329,9 +335,10 @@ At most 64 identifiers are retained, with a 5500-byte serialized identifier budg
 cursor within 8192 characters; `idsTruncated=true` reports either overflow. Index pages return
 `lines: []` with a cursor. The `emit` phase scans the same window again and returns the whole
 record when any line contains a collected identifier, preserving SIP request lines and headers
-that precede `Call-ID`. The time interval and `minLevel` use the timestamped first line's timestamp
-and level. Each `contains`/`all` term must occur somewhere in the record; `exclude` rejects the
-whole record if any line matches. Matching always uses masked text, including discarded overflow
+that precede `Call-ID`. The time interval and `minLevel` use the first line's timestamp
+and level, inherited for untimestamped records. Each `contains`/`all` term must occur somewhere
+in the record; `exclude` rejects the whole record if any line matches. Matching always uses
+masked text, including discarded overflow
 lines. Every emit page includes sorted `callIds`.
 
 Records are never split across pages: a record that does not fit the remaining byte or line budget

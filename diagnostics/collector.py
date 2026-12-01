@@ -21,7 +21,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-DIAGNOSTICS_VERSION = '4.11'
+DIAGNOSTICS_VERSION = '4.12'
 DIAGNOSTICS_USER = 'mns-diagnostics'
 CONFIG_DIR = Path('/etc/mnscloud')
 FILES = ('api', 'app', 'nginx', 'workers', 'rabbitmq', 'db', 'authentication', 'openvault', 'logs', 'dns',
@@ -1649,6 +1649,7 @@ QUERY_UUID = re.compile(r'(?<![A-Za-z0-9+_-])' + UUID_PATTERN + r'(?![A-Za-z0-9+
 QUERY_CALL_HEADER = re.compile(r'(?i)^\s*(?:call-id|i):\s*([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
 QUERY_CALL_ID = re.compile(r'(?i)\b(?:call_id|call-id|callid)=([A-Za-z0-9@._:+-]{1,128})(?![A-Za-z0-9@._:+-])')
 QUERY_SIP_TRACE = re.compile(r'\b(?:recv \d+ bytes from|send \d+ bytes to)\s', re.I)
+QUERY_SOFIA_INTERNAL = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\.c:\d+\s')
 QUERY_SIP_START = re.compile(r'^\s*(?:([A-Z]+)\s+\S+\s+SIP/2\.0|SIP/2\.0\s+\d{3}\b)', re.I)
 QUERY_SIP_CSEQ = re.compile(r'^\s*CSeq:\s*\d+\s+([A-Z]+)\b', re.I)
 QUERY_SIP_IGNORED = frozenset(('OPTIONS', 'REGISTER', 'SUBSCRIBE', 'NOTIFY', 'PUBLISH', 'MESSAGE'))
@@ -1885,7 +1886,9 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
                 return stamp, level, truncated
             text = query_mask(line.decode('utf-8', errors='replace').rstrip('\r\n'), q['source'])
             parsed = query_stamp(text, q)
-            if not first and parsed is not None:
+            trace_header = bool(QUERY_SIP_TRACE.search(text))
+            sofia_internal = bool(QUERY_SOFIA_INTERNAL.match(text))
+            if not first and (parsed is not None or trace_header or sofia_internal):
                 stream.seek(boundary)
                 break
             result['scannedBytes'] += len(line)
@@ -1903,7 +1906,7 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
             excluded |= any(t.casefold() in folded for t in q.get('exclude', []))
             if phase == 'index':
                 if first:
-                    sip_block = bool(QUERY_SIP_TRACE.search(text))
+                    sip_block = trace_header
                 start = QUERY_SIP_START.match(text) if sip_block or line_index == 1 else None
                 if start:
                     sip_block = True
@@ -1932,8 +1935,9 @@ def query_call_page(stream, q, result, ids, phase, end, compressed, started, sta
                 size += line_size
             else:
                 record_truncated = True
-            # A leading untimestamped line is its own record, using cursor metadata.
-            if first and parsed is None:
+            # Trace headers start multiline records with inherited timestamp/level.
+            # Other leading untimestamped lines (including Sofia internals) stand alone.
+            if first and parsed is None and not trace_header:
                 break
             first = False
         if first and not lines and not record_truncated:
