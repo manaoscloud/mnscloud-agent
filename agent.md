@@ -115,16 +115,16 @@ validates the fields and never sends configuration values beyond them. A `runtim
 Before a Linux `runtime.update` the Agent checks the free space of the product's filesystem and
 requires at least 1 GiB. When it is short, the housekeeping script of the installed release runs
 first; if the space is still short, the job fails with `INSUFFICIENT_DISK` (free and required bytes)
-before the updater touches the running version. After a successful update, and once a day (24 h
-plus up to 2 h jitter, state in `/var/lib/mnscloud/agent/housekeeping.json`), the Agent runs
-`scripts/housekeeping.sh --apply` of every installed runtime product that ships it (10 minute
-limit, JSON summary lines in the job result and the Agent log); products without the script are
-skipped. Retention rules belong to each product, never to the Agent. On DB hosts the same daily
-cycle also expires old schema release worktrees and reconcile directories (newest 5 and 10 kept,
-younger than 3 days kept) without waiting for a new reconcile. Updates and housekeeping of one
-product never overlap. Runtime packages (`/var/lib/mnscloud/agent/runtime-packages`) are removed
-after each update. The App update fetches only its target tag (older App release tags carry a
-browser tarball each), checks it out and runs the target's updater, passing the running commit in
+before the updater touches the running version. After a successful update, and once a day (24 h plus
+up to 2 h jitter, state in `/var/lib/mnscloud/agent/housekeeping.json`), the Agent runs
+`scripts/housekeeping.sh --apply` of every installed runtime product that ships it (10 minute limit,
+JSON summary lines in the job result and the Agent log); products without the script are skipped.
+Retention rules belong to each product, never to the Agent. On DB hosts the same daily cycle also
+expires old schema release worktrees and reconcile directories (newest 5 and 10 kept, younger than 3
+days kept) without waiting for a new reconcile. Updates and housekeeping of one product never
+overlap. Runtime packages (`/var/lib/mnscloud/agent/runtime-packages`) are removed after each
+update. The App update fetches only its target tag (older App release tags carry a browser tarball
+each), checks it out and runs the target's updater, passing the running commit in
 `MNSCLOUD_APP_PREVIOUS_COMMIT` for the updater's rollback. Runtime reconcile and schema reconcile
 jobs hold the same per-product lock as housekeeping.
 
@@ -150,37 +150,37 @@ automatically.
 The Agent declares `mnscloud.runtime.reconcile.v1` on Linux when `python3` exists and at least one
 registered module (`runtime-reconcile.ts`) is installed:
 
-| Product | Resource | Env file |
-| --- | --- | --- |
-| `mnscloud-api` | `api.access_gateways` (access gateway edge sources, denylist, DEV lab targets, OpenVault address) | `/etc/mnscloud/api.env` |
-| `mnscloud-db` | `mariadb.server` | `/etc/mnscloud/db-migration.env` |
-| `mnscloud-workers` | `workers.handlers` | `/etc/mnscloud/workers.env` |
-| `mnscloud-webapps` | `webapps.apps` (enabled apps), `webapps.listener` (listen address and allowed clients) | `/etc/mnscloud/webapps/webapps.env` |
-| `mnscloud-nginx` | `nginx.webapps` (published webapps paths), `nginx.access_gateways` (private access gateway relays and pinned certificates) | `/etc/mnscloud/nginx.env` |
- A Master queues `runtime.reconcile` jobs
-through `POST /api/v1/system/runtime/reconcile-jobs` with a product, an explicit module release
-tag, a logical resource (for example `mariadb.server`) and a stage:
+| Product                                                                                         | Resource                                                                                                                   | Env file                            |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `mnscloud-api`                                                                                  | `api.access_gateways` (access gateway edge sources, denylist, DEV lab targets, OpenVault address)                          | `/etc/mnscloud/api.env`             |
+| `mnscloud-db`                                                                                   | `mariadb.server`                                                                                                           | `/etc/mnscloud/db-migration.env`    |
+| `mnscloud-workers`                                                                              | `workers.handlers`                                                                                                         | `/etc/mnscloud/workers.env`         |
+| `mnscloud-webapps`                                                                              | `webapps.apps` (enabled apps), `webapps.listener` (listen address and allowed clients)                                     | `/etc/mnscloud/webapps/webapps.env` |
+| `mnscloud-nginx`                                                                                | `nginx.webapps` (published webapps paths), `nginx.access_gateways` (private access gateway relays and pinned certificates) | `/etc/mnscloud/nginx.env`           |
+| A Master queues `runtime.reconcile` jobs                                                        |                                                                                                                            |                                     |
+| through `POST /api/v1/system/runtime/reconcile-jobs` with a product, an explicit module release |                                                                                                                            |                                     |
+| tag, a logical resource (for example `mariadb.server`) and a stage:                             |                                                                                                                            |                                     |
 
 - `inspect` reports managed values, the last applied baseline and the running values;
 - `plan` runs a three-way comparison and records a plan digest (`blocked` on conflicts unless the
   `adopt-desired` resolution is given);
-- `apply` is accepted only with the digest of a successful unblocked plan; the adapter re-checks
-  the file, writes atomically, restarts once, verifies live values and rolls back on failure.
+- `apply` is accepted only with the digest of a successful unblocked plan; the adapter re-checks the
+  file, writes atomically, restarts once, verifies live values and rolls back on failure.
 
 The Agent prepares a clean detached checkout of the exact module tag from the canonical origin and
 runs the module-owned adapter (`scripts/reconcile-runtime-config.py`) with discrete arguments. The
-job never supplies paths or commands; the release owns files, fields, validators and services.
-Only non-secret fields are managed. The completion acknowledgement is retried because an apply may
+job never supplies paths or commands; the release owns files, fields, validators and services. Only
+non-secret fields are managed. The completion acknowledgement is retried because an apply may
 restart the database behind the API. An expired lease fails the job; applies are never retried
 automatically. See `docs/agent-managed-reconciliation.md` in the workspace and
 `docs/runtime-reconcile.md` in mnscloud-db.
 
 Nginx edge jobs re-read `/etc/mnscloud/nginx.env` before rendering a ThemeDomain. When that env
-declares `MNSCLOUD_ENABLE_WEBAPPS_PROXY`, it is authoritative: ThemeDomains publish exactly the
-edge webapps paths (the agent.conf `webapps_paths` list applies only to hosts without the flag).
-After a successful `nginx.webapps` apply the Agent re-renders every existing ThemeDomain server
-block (one `nginx -t`, all files restored on failure) and lists them as `themeDomains` in the job
-result, so a published or unpublished path takes effect on every domain without an API call.
+declares `MNSCLOUD_ENABLE_WEBAPPS_PROXY`, it is authoritative: ThemeDomains publish exactly the edge
+webapps paths (the agent.conf `webapps_paths` list applies only to hosts without the flag). After a
+successful `nginx.webapps` apply the Agent re-renders every existing ThemeDomain server block (one
+`nginx -t`, all files restored on failure) and lists them as `themeDomains` in the job result, so a
+published or unpublished path takes effect on every domain without an API call.
 
 ## Local Uninstall
 
@@ -349,13 +349,13 @@ freeswitch_esl_password =
 timeout_ms = 15000
 ```
 
-Job lease long-poll: the job lane sends `waitSeconds` (`job_wait_seconds`, default 20, `0`
-disables, capped at 20 and 10 s under `request_timeout_ms`) to `POST /agent/jobs/lease`. With
-nothing to lease the API keeps the request open, probes every 2 s, and leases as soon as on-demand
-runtime work (PABX, SBC or Softswitch command jobs, such as a runtime status asked in the App) is
-queued, so it starts within about 2 s instead of waiting up to `poll_interval_ms`. When the API echoes
-`waitSeconds > 0` the next lease follows after 1 s; an API without long-poll answers at once and
-the lane keeps `poll_interval_ms`.
+Job lease long-poll: the job lane sends `waitSeconds` (`job_wait_seconds`, default 20, `0` disables,
+capped at 20 and 10 s under `request_timeout_ms`) to `POST /agent/jobs/lease`. With nothing to lease
+the API keeps the request open, probes every 2 s, and leases as soon as on-demand runtime work
+(PABX, SBC or Softswitch command jobs, such as a runtime status asked in the App) is queued, so it
+starts within about 2 s instead of waiting up to `poll_interval_ms`. When the API echoes
+`waitSeconds > 0` the next lease follows after 1 s; an API without long-poll answers at once and the
+lane keeps `poll_interval_ms`.
 
 Windows hosts use Windows-specific capabilities:
 
@@ -488,27 +488,27 @@ With a compatible assignment and capability, the Agent can:
 - use local AMI/ESL when configured, or local CLI as fallback.
 
 Extension presence is read once per heartbeat, never per page view: FreeSWITCH with
-`fs_cli -x "show registrations as json"`, Asterisk with `asterisk -rx "pjsip show contacts"` (the AOR
-`<extension>@<domain>` identifies the extension; the contact URI only gives the device address).
+`fs_cli -x "show registrations as json"`, Asterisk with `asterisk -rx "pjsip show contacts"` (the
+AOR `<extension>@<domain>` identifies the extension; the contact URI only gives the device address).
 `show registrations` has no SIP User-Agent, so the FreeSWITCH read adds
 `fs_cli -x "sofia xmlstatus profile <profile> reg"` for each profile in the registration URLs and
 fills `userAgent` (the phone or softphone) by user, realm and network IP
 (`pabx-freeswitch-user-agent.ts`); a failed read only leaves the User-Agent empty. The extension
-runtime diagnostic returns the same `userAgent` per extension. It
-is sent as `pabxPresence` (`pabx-presence.ts`): `engines` lists only the engines read successfully,
-so a failed read never turns extensions offline; `registrations` and `removed` carry only the
-changes since the last report the API applied, and a complete report (`full: true`) goes on start,
-every 10 minutes, after a failed or rejected heartbeat and when the API answers `needsFull`. The API
-owns matching to tenant extensions and the online/offline/never state; the Agent only reports what
-the local runtime exposes.
+runtime diagnostic returns the same `userAgent` per extension. It is sent as `pabxPresence`
+(`pabx-presence.ts`): `engines` lists only the engines read successfully, so a failed read never
+turns extensions offline; `registrations` and `removed` carry only the changes since the last report
+the API applied, and a complete report (`full: true`) goes on start, every 10 minutes, after a
+failed or rejected heartbeat and when the API answers `needsFull`. The API owns matching to tenant
+extensions and the online/offline/never state; the Agent only reports what the local runtime
+exposes.
 
 Between heartbeats, engine events bring the change within seconds (`pabx-events.ts`): Asterisk AMI
 `ContactStatus` (class `system`, the `mnscloud` account of `/etc/asterisk/manager.conf`) and
 FreeSWITCH ESL `sofia::register|unregister|expire` (password from `freeswitch_esl_password`,
 `/etc/mnscloud/pabx/freeswitch-esl.secret` or `event_socket.conf.xml`). For AMI the local
-`manager.conf` wins (it is what Asterisk enforces); `asterisk_ami_*` is used only without it. A refused
-AMI login logs the AMI `Message`, never the secret. An event is only a wake signal: the Agent
-reads the engine (at most once every 5 s, coalesced) and posts the changes to
+`manager.conf` wins (it is what Asterisk enforces); `asterisk_ami_*` is used only without it. A
+refused AMI login logs the AMI `Message`, never the secret. An event is only a wake signal: the
+Agent reads the engine (at most once every 5 s, coalesced) and posts the changes to
 `POST /agent/pabx/presence`; lost events are covered by the heartbeat. The connection retries with
 backoff and logs one line per new problem.
 
@@ -575,7 +575,8 @@ Security inventory (Essential profile): the heartbeat always sends
 `securityInventory: {supported, hash, collectedAt}`; when the answer says `enabled`, the Agent
 collects a read-only inventory in its own lane (24 h + jitter, package database changes, resource
 capped by `mnscloud-security.slice`) and sends it to `POST /api/v1/agent/inventory` only when the
-answer says `needsFull`. Contract, limits and verification: [docs/security-inventory.md](docs/security-inventory.md).
+answer says `needsFull`. Contract, limits and verification:
+[docs/security-inventory.md](docs/security-inventory.md).
 
 ## Nginx Edge And Certbot
 
@@ -620,25 +621,26 @@ Hosted tenant websites (Website module) use three platform-only contracts:
   `certbot.manage`): keeps the wildcard `*.<base>` certificate (`wildcard.<base>`, Let's Encrypt
   DNS-01, `--no-autorenew`, renewed by this command within 30 days) and writes
   `[nginx.edge].website_dir/<base>.conf` (default `/etc/nginx/mnscloud/website`): port 80 ACME and
-  redirect, 443 `server_name *.<base>`, `/api/` to the API and `/` to webapps with the original Host.
-  The certbot hooks in `/var/lib/mnscloud/agent/website-acme/` only exchange files with the Agent
-  process; the Agent publishes the challenge (`/agent/website/acme-challenges`), waits for
+  redirect, 443 `server_name *.<base>`, `/api/` to the API and `/` to webapps with the original
+  Host. The certbot hooks in `/var/lib/mnscloud/agent/website-acme/` only exchange files with the
+  Agent process; the Agent publishes the challenge (`/agent/website/acme-challenges`), waits for
   `published` and the TXT on every authoritative nameserver, releases it on cleanup and reports
   `/agent/website/edge-certificates`.
 - Job type `website.site` (capability `mnscloud.webapps.site.v1`, present when
   `/opt/mnscloud/mnscloud-webapps/scripts/site-install.sh` is executable): `install` downloads the
   https snapshot (100 MB cap, Agent bearer only for the API's own origin) or, for `snapshot` (S1c,
-  rendered by the API), `<api_base>/api/v1/agent/website/snapshots/<id>`, verifies its SHA-256 and runs
-  `site-install.sh`; `remove` runs `site-remove.sh`.
-- Nginx edge command `website.edge.domains` `{domains}` (platform edge Agent): the tenant ThemeDomains
-  that serve a published site. The list is stored in `[nginx.edge].website_dir/site-domains.json` and
-  every ThemeDomain vhost is re-rendered (one `nginx -t`; a failure restores the list and the files):
-  a listed domain sends `/` to webapps (original Host, webapp security headers) instead of the App;
-  `/api/` and the webapps paths are unchanged. `nginx.edge.domain.activate` of a listed domain whose
-  certificate arrives later renders it in site mode directly. An unchanged list is a no-op.
-  Optional `rootDomains` (WF1, the platform's institutional website domain) are stored in the same
-  file and render in website mode: `/` goes to the webapps root app with the `website` security
-  headers (own scripts, never framed, HSTS). A domain in both lists stays in site mode.
+  rendered by the API), `<api_base>/api/v1/agent/website/snapshots/<id>`, verifies its SHA-256 and
+  runs `site-install.sh`; `remove` runs `site-remove.sh`.
+- Nginx edge command `website.edge.domains` `{domains}` (platform edge Agent): the tenant
+  ThemeDomains that serve a published site. The list is stored in
+  `[nginx.edge].website_dir/site-domains.json` and every ThemeDomain vhost is re-rendered (one
+  `nginx -t`; a failure restores the list and the files): a listed domain sends `/` to webapps
+  (original Host, webapp security headers) instead of the App; `/api/` and the webapps paths are
+  unchanged. `nginx.edge.domain.activate` of a listed domain whose certificate arrives later renders
+  it in site mode directly. An unchanged list is a no-op. Optional `rootDomains` (WF1, the
+  platform's institutional website domain) are stored in the same file and render in website mode:
+  `/` goes to the webapps root app with the `website` security headers (own scripts, never framed,
+  HSTS). A domain in both lists stays in site mode.
 
 ## WebRTC Edge Jobs
 
@@ -688,139 +690,134 @@ contract applies; do not replace the Agent API domain with a fleet-wide infrastr
 
 ## Resident resource budget and validation
 
-The Agent keeps its existing capabilities and wire contract. Heartbeat/telemetry and
-job polling run in separate serial lanes: a long job does not block periodic host
-observations, and jobs are not leased concurrently by multiple local pollers.
-Heartbeat calls share one in-flight request. Failed lanes use bounded exponential
-backoff with jitter; mutating job operations are not automatically replayed by the
-HTTP helper. The API still owns leases, authorization and retry decisions.
+The Agent keeps its existing capabilities and wire contract. Heartbeat/telemetry and job polling run
+in separate serial lanes: a long job does not block periodic host observations, and jobs are not
+leased concurrently by multiple local pollers. Heartbeat calls share one in-flight request. Failed
+lanes use bounded exponential backoff with jitter; mutating job operations are not automatically
+replayed by the HTTP helper. The API still owns leases, authorization and retry decisions.
 
-Subprocess output uses reusable 8 KiB BYOB buffers and is limited to 4 MiB per pipe.
-Both streams drain concurrently. Overflow fails the command and terminates its
-process group on Linux; timeout returns status 124. Windows retains direct-child
-termination behavior. Output is never silently truncated into a successful result.
-Inventory probes use the same bounded command helper. Capabilities and runtime
-versions refresh at most every five minutes; a completed runtime update invalidates
-the version cache immediately.
+Subprocess output uses reusable 8 KiB BYOB buffers and is limited to 4 MiB per pipe. Both streams
+drain concurrently. Overflow fails the command and terminates its process group on Linux; timeout
+returns status 124. Windows retains direct-child termination behavior. Output is never silently
+truncated into a successful result. Inventory probes use the same bounded command helper.
+Capabilities and runtime versions refresh at most every five minutes; a completed runtime update
+invalidates the version cache immediately.
 
-HTTP deadlines cover response bodies as well as headers. Control-plane JSON responses
-are capped at 4 MiB before decoding. File transfers stream through a byte budget,
-close handles/bodies on error, and never load the entire file into memory. Downloads
-use a sibling temporary file and rename only after a successful transfer. Upload
-failure preserves the local file; configured deletion still requires successful job
-completion. Signed upload authorization and existing path policies remain unchanged. Uploads
-use a lazily loaded HTTP(S) transport to preserve Content-Length for signed object
-storage; TLS verification remains enabled and redirects are not replayed.
+HTTP deadlines cover response bodies as well as headers. Control-plane JSON responses are capped at
+4 MiB before decoding. File transfers stream through a byte budget, close handles/bodies on error,
+and never load the entire file into memory. Downloads use a sibling temporary file and rename only
+after a successful transfer. Upload failure preserves the local file; configured deletion still
+requires successful job completion. Signed upload authorization and existing path policies remain
+unchanged. Uploads use a lazily loaded HTTP(S) transport to preserve Content-Length for signed
+object storage; TLS verification remains enabled and redirects are not replayed.
 
 The `[agent]` configuration supports these settings, preserved by both installers:
 
-| Key | Default | Accepted range |
-| --- | --- | --- |
-| `request_timeout_ms` | 30000 | 1000–120000 ms |
-| `transfer_timeout_ms` | 900000 | 1000–3600000 ms |
-| `transfer_max_bytes` | 1073741824 | 1 byte–16 GiB |
+| Key                   | Default    | Accepted range  |
+| --------------------- | ---------- | --------------- |
+| `request_timeout_ms`  | 30000      | 1000–120000 ms  |
+| `transfer_timeout_ms` | 900000     | 1000–3600000 ms |
+| `transfer_max_bytes`  | 1073741824 | 1 byte–16 GiB   |
 
-Values outside those ranges are clamped. Operators with larger legitimate transfers
-must review the configured budget before scheduling them. Linux starts Deno directly,
-without a persistent `deno task` wrapper. Both installers distribute every imported
-runtime module. No shared Deno upgrade/downgrade is part of this resource change.
+Values outside those ranges are clamped. Operators with larger legitimate transfers must review the
+configured budget before scheduling them. Linux starts Deno directly, without a persistent
+`deno task` wrapper. Both installers distribute every imported runtime module. No shared Deno
+upgrade/downgrade is part of this resource change.
 
-Every five minutes the Agent emits a numeric `Agent resource usage.` observation:
-`rssBytes`, `heapUsedBytes`, `heapTotalBytes`, `externalBytes`, `jobPolling` and
-`uptimeSeconds`. `jobPolling` covers leasing and execution, not a job-count metric.
-No credentials or file contents are included. These are local diagnostic observations,
-not new persisted API/SQL metrics. Resident memory and installer/child-process peaks
-must be assessed separately using operating-system cgroup/process measurements.
+Every five minutes the Agent emits a numeric `Agent resource usage.` observation: `rssBytes`,
+`heapUsedBytes`, `heapTotalBytes`, `externalBytes`, `jobPolling` and `uptimeSeconds`. `jobPolling`
+covers leasing and execution, not a job-count metric. No credentials or file contents are included.
+These are local diagnostic observations, not new persisted API/SQL metrics. Resident memory and
+installer/child-process peaks must be assessed separately using operating-system cgroup/process
+measurements.
 
-Development acceptance requires 24–72 hours after warmup with regular samples,
-no unexplained sustained RSS/PSS growth, no OOM, stable heartbeat, and successful
-transfer/timeout/update/rollback tests. Use a provisional basic-load resident RSS P95
-budget of 150 MiB as an engineering target, not a universal `MemoryMax` value.
-Record version, uptime, jobs and available host memory with each sample. A restart
-resets the observation baseline; do not count that as memory recovery by the fix.
+Development acceptance requires 24–72 hours after warmup with regular samples, no unexplained
+sustained RSS/PSS growth, no OOM, stable heartbeat, and successful transfer/timeout/update/rollback
+tests. Use a provisional basic-load resident RSS P95 budget of 150 MiB as an engineering target, not
+a universal `MemoryMax` value. Record version, uptime, jobs and available host memory with each
+sample. A restart resets the observation baseline; do not count that as memory recovery by the fix.
 
-Calibrate service/job memory ceilings only after the observation window. An arbitrary
-hard cap can kill an installer or cause restart loops. Independent scheduler lanes do
-not create separate OS memory cgroups; per-job OS containment remains a subsequent
-lifecycle change requiring measured job peaks. If the optimized implementation fails
-the agreed budget, benchmark a native Go collector against the same workload before
-migration. Production promotion remains a separate operator decision after development
-acceptance. Do not use periodic restarts or forced GC as the acceptance mechanism.
+Calibrate service/job memory ceilings only after the observation window. An arbitrary hard cap can
+kill an installer or cause restart loops. Independent scheduler lanes do not create separate OS
+memory cgroups; per-job OS containment remains a subsequent lifecycle change requiring measured job
+peaks. If the optimized implementation fails the agreed budget, benchmark a native Go collector
+against the same workload before migration. Production promotion remains a separate operator
+decision after development acceptance. Do not use periodic restarts or forced GC as the acceptance
+mechanism.
 
 ## Database schema release checkout
 
-A leased `database.schema.reconcile` job with an explicit `dbReleaseTag` selects
-a detached worktree of the canonical `manaoscloud/mnscloud-db` origin. Tags must
-be `vX.Y.Z`; moved tags, dirty release worktrees and schema digest mismatches
-fail closed before any schema script executes. The existing installation checkout
-is preserved. Inspect, plan, apply and verify use the same approved release source.
-Schema convergence remains the specialized schema capability, never generic
-`runtime.update`. Completion still requires the API-recorded applied revision.
-An omitted tag retains the installed-checkout contract for existing jobs.
+A leased `database.schema.reconcile` job with an explicit `dbReleaseTag` selects a detached worktree
+of the canonical `manaoscloud/mnscloud-db` origin. Tags must be `vX.Y.Z`; moved tags, dirty release
+worktrees and schema digest mismatches fail closed before any schema script executes. The existing
+installation checkout is preserved. Inspect, plan, apply and verify use the same approved release
+source. Schema convergence remains the specialized schema capability, never generic
+`runtime.update`. Completion still requires the API-recorded applied revision. An omitted tag
+retains the installed-checkout contract for existing jobs.
 
-After a successful job the Agent bounds the DB host disk (best effort, never fails the job):
-release worktrees beyond the newest 5 and `/var/backups/schema-reconcile-*` work directories
-(plans, results, pre-apply dumps) beyond the newest 10 are removed once older than 3 days.
-The current job's release worktree and plan directory are always kept, so a plan/apply pair and
-recent rollback dumps survive; worktrees go through `git worktree remove` and `prune`.
+After a successful job the Agent bounds the DB host disk (best effort, never fails the job): release
+worktrees beyond the newest 5 and `/var/backups/schema-reconcile-*` work directories (plans,
+results, pre-apply dumps) beyond the newest 10 are removed once older than 3 days. The current job's
+release worktree and plan directory are always kept, so a plan/apply pair and recent rollback dumps
+survive; worktrees go through `git worktree remove` and `prune`.
 
-The shared Linux/Windows runtime package includes `schema-release.ts`; execution
-is Linux DB hosts only. Validate with `deno test --allow-all schema-release_test.ts`
-and `python3 scripts/test-runtime-package.py`. Install/update and Agent rollback
-continue through the existing tagged lifecycle; rolling back Agent code does not
-roll back an applied database schema. Release worktrees are retained for reviewed
-plans and diagnostics, without storing migration credentials in them.
+The shared Linux/Windows runtime package includes `schema-release.ts`; execution is Linux DB hosts
+only. Validate with `deno test --allow-all schema-release_test.ts` and
+`python3 scripts/test-runtime-package.py`. Install/update and Agent rollback continue through the
+existing tagged lifecycle; rolling back Agent code does not roll back an applied database schema.
+Release worktrees are retained for reviewed plans and diagnostics, without storing migration
+credentials in them.
 
 ### Workers handler reconciliation
 
 The `runtime.reconcile` registry also supports `mnscloud-workers` / `workers.handlers`. The fixed
 module adapter and `/etc/mnscloud/workers.env` are selected locally; payloads cannot supply paths or
-commands. The control plane authorizes a single DNS or storage additive plan and apply digest. An installed
-Workers checkout and env advertise the capability after Agent update. Use an exact Workers release
-that supplies the adapter; that adapter owns activation, health verification and rollback. Runtime
-update and configuration reconcile remain separate recorded jobs.
+commands. The control plane authorizes a single DNS or storage additive plan and apply digest. An
+installed Workers checkout and env advertise the capability after Agent update. Use an exact Workers
+release that supplies the adapter; that adapter owns activation, health verification and rollback.
+Runtime update and configuration reconcile remain separate recorded jobs.
 
 ## Fenced PABX reconciliation
 
 `voip.pabx.reconcile.v2` declares the renewable PABX lease protocol. Mutating jobs require a
 `leaseToken`; progress renews it every 30 seconds, and complete/fail must return that exact token.
 The API rejects reports from an expired/replaced execution. FreeSWITCH mutations use the module's
-fixed reconciler and its fresh API-authorized retirement inventory. Do not interpret `UNREGED`
-as a carrier removal acknowledgement: FreeSWITCH 1.11.3 goes to local `DOWN` on unregister.
-Local removal is reported separately from unconfirmed remote removal. Configuration convergence
-and outbound registration are separate observations; registration is polled after activation.
-The engine maintains SIP refresh/retry; unrelated jobs never force a registered gateway to restart.
-A lost completion response is retried without repeating the mutation. An interrupted attempt
-resumes through the module journal and current desired state, not an obsolete shell payload.
-Deploy DB, API, FreeSWITCH module, then Agent. Older Agents cannot lease PABX mutations after the
-DB protocol update. Other typed jobs retain their existing contracts. Validate `pabx-state_test.ts`
-and the FreeSWITCH module behavioral suite, then verify registration and renewal in DEV.
+fixed reconciler and its fresh API-authorized retirement inventory. Do not interpret `UNREGED` as a
+carrier removal acknowledgement: FreeSWITCH 1.11.3 goes to local `DOWN` on unregister. Local removal
+is reported separately from unconfirmed remote removal. Configuration convergence and outbound
+registration are separate observations; registration is polled after activation. The engine
+maintains SIP refresh/retry; unrelated jobs never force a registered gateway to restart. A lost
+completion response is retried without repeating the mutation. An interrupted attempt resumes
+through the module journal and current desired state, not an obsolete shell payload. Deploy DB, API,
+FreeSWITCH module, then Agent. Older Agents cannot lease PABX mutations after the DB protocol
+update. Other typed jobs retain their existing contracts. Validate `pabx-state_test.ts` and the
+FreeSWITCH module behavioral suite, then verify registration and renewal in DEV.
 
-Runtime update diagnostics retain bounded failure highlights and the output tail so verbose setup or rollback cannot hide the failing step.
+Runtime update diagnostics retain bounded failure highlights and the output tail so verbose setup or
+rollback cannot hide the failing step.
 
 ### Private storage transfer proxy
 
-Generated HTTP and HTTPS ThemeDomain hosts include the Nginx product's
-`proxy-storage-transfer.conf` snippet for `/api/v1/hosting/storage/transfers/`.
-Install the matching Nginx release before this Agent release: the snippet owns
-streaming, upload size, idle timeouts, retry prevention and capability-safe logging.
-The API remains responsible for authorization and financial policy. Agent domain
-reconciliation validates the resulting Nginx configuration before reload.
+Generated HTTP and HTTPS ThemeDomain hosts include the Nginx product's `proxy-storage-transfer.conf`
+snippet for `/api/v1/hosting/storage/transfers/`. Install the matching Nginx release before this
+Agent release: the snippet owns streaming, upload size, idle timeouts, retry prevention and
+capability-safe logging. The API remains responsible for authorization and financial policy. Agent
+domain reconciliation validates the resulting Nginx configuration before reload.
 
 ## Historical SSH log queries
 
-The Linux diagnostic account supports filtered historical file/journal pages through diagnostics
-4.3 `log-query`. Sources stay allowlisted, secrets are masked before matching, and explicit cursors
-replace tail-only truncation. See [the diagnostic contract](docs/ssh-diagnostics.md#historical-queries-diagnostics-43)
-for timezones, rotations, budgets and incomplete-result statuses. This short-lived collector does
-not change the resident Agent, its API capabilities, or the Windows service. Install/update and
-rollback use the existing diagnostic lifecycle.
-
+The Linux diagnostic account supports filtered historical file/journal pages through diagnostics 4.3
+`log-query`. Sources stay allowlisted, secrets are masked before matching, and explicit cursors
+replace tail-only truncation. See
+[the diagnostic contract](docs/ssh-diagnostics.md#historical-queries-diagnostics-43) for timezones,
+rotations, budgets and incomplete-result statuses. This short-lived collector does not change the
+resident Agent, its API capabilities, or the Windows service. Install/update and rollback use the
+existing diagnostic lifecycle.
 
 Diagnostics 4.4 adds `audio-stat` for the existence, size and modification time of one known
 recording or PABX media file under fixed roots. It never returns audio or paths, and unsafe files
-are distinct from missing files. See the audio metadata contract in `docs/ssh-diagnostics.md`.
-The resident Agent, recording settings and file transfer behavior are unchanged.
+are distinct from missing files. See the audio metadata contract in `docs/ssh-diagnostics.md`. The
+resident Agent, recording settings and file transfer behavior are unchanged.
 
 ## Private Filesystem transfers
 
@@ -850,22 +847,20 @@ PROD; unit tests alone are not the soak.
 
 ## VoIP aggregate load observations
 
-When host metrics are collected, PABX-capable Agents also report bounded aggregate
-`voipLoad` observations. FreeSWITCH uses fixed `show calls count` and `status` queries;
-Asterisk uses `core show channels count`. Calls, channels and FreeSWITCH sessions per
-second remain distinct fields. Asterisk call arrival rate is unavailable. Missing,
-malformed and failed observations remain unknown, never zero. These observations
-carry no subscriber identifiers, establish no configuration readiness and do not
-authorize placement or prove failover. API resolves membership from authenticated
-Agent assignments.
+When host metrics are collected, PABX-capable Agents also report bounded aggregate `voipLoad`
+observations. FreeSWITCH uses fixed `show calls count` and `status` queries; Asterisk uses
+`core show channels count`. Calls, channels and FreeSWITCH sessions per second remain distinct
+fields. Asterisk call arrival rate is unavailable. Missing, malformed and failed observations remain
+unknown, never zero. These observations carry no subscriber identifiers, establish no configuration
+readiness and do not authorize placement or prove failover. API resolves membership from
+authenticated Agent assignments.
 
-The optional `channelStartsPeakPerSecond` is the maximum number of channel-creation
-events in any completed one-second bucket over the last 60 seconds. It uses AMI
-`Newchannel` (CALL permission without event filters) or ESL `CHANNEL_CREATE` on the
-existing authenticated event connection. It counts channel legs, not offered SIP
-calls. Capacity and reservation rate budgets must use the same channel-start unit.
-The bounded window requires 61 seconds of uninterrupted subscription and a fixed
-ping acknowledgement no older than 15 seconds. Missing permissions, warmup,
-disconnect, stale acknowledgement or parser limits yield null, never a synthetic
-zero. Fixed keepalives run every ten seconds; frames and buckets have hard bounds.
-No event identifiers or raw event bodies are sent to the API or logged.
+The optional `channelStartsPeakPerSecond` is the maximum number of channel-creation events in any
+completed one-second bucket over the last 60 seconds. It uses AMI `Newchannel` (CALL permission
+without event filters) or ESL `CHANNEL_CREATE` on the existing authenticated event connection. It
+counts channel legs, not offered SIP calls. Capacity and reservation rate budgets must use the same
+channel-start unit. The bounded window requires 61 seconds of uninterrupted subscription and a fixed
+ping acknowledgement no older than 15 seconds. Missing permissions, warmup, disconnect, stale
+acknowledgement or parser limits yield null, never a synthetic zero. Fixed keepalives run every ten
+seconds; frames and buckets have hard bounds. No event identifiers or raw event bodies are sent to
+the API or logged.

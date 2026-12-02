@@ -56,7 +56,8 @@ Result:
 ## Security And Public Client Boundary
 
 - [ ] No secrets, customer data, private domains/IPs, credentials, or private topology were added.
-- [ ] No API-side authorization, tenant scope, billing, routing ownership, policy, or secret resolution was moved into a public client.
+- [ ] No API-side authorization, tenant scope, billing, routing ownership, policy, or secret
+      resolution was moved into a public client.
 - [ ] Examples use placeholders only.
 
 ## API / Compatibility Impact
@@ -77,4 +78,5 @@ Add screenshots for UI changes and relevant logs for installer/runtime changes.
 ## Contributor Note
 
 - [ ] I understand that Pull Requests are reviewed at MNSCloud's discretion.
-- [ ] I understand that unpaid Pull Requests do not create a payment obligation unless there is a separate written agreement with MNSCloud.
+- [ ] I understand that unpaid Pull Requests do not create a payment obligation unless there is a
+      separate written agreement with MNSCloud.

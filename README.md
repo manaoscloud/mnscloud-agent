@@ -1,18 +1,16 @@
 # mnscloud-agent
 
-Linux installs and updates preserve an existing stable Deno >= 2.8.1 by default,
-including newer runtimes required by other services on the same host. Missing or
-older runtimes are installed through `mnscloud-runtime-kit`. Only an explicit
-`MNSCLOUD_DENO_VERSION` override requests replacement of a compatible runtime;
-verify the other host services before choosing a lower version.
+Linux installs and updates preserve an existing stable Deno >= 2.8.1 by default, including newer
+runtimes required by other services on the same host. Missing or older runtimes are installed
+through `mnscloud-runtime-kit`. Only an explicit `MNSCLOUD_DENO_VERSION` override requests
+replacement of a compatible runtime; verify the other host services before choosing a lower version.
 
 Standalone native MNSCloud Agent.
 
 The Agent runs as a native service and communicates with the MNSCloud API through outbound HTTPS.
-Linux hosts use `systemd`; Windows hosts use a Windows Service; Macs use a launchd daemon. There is a
-single runtime: the Agent
-only runs work allowed by local capabilities declared in `agent.conf`, API assignments, and typed
-jobs.
+Linux hosts use `systemd`; Windows hosts use a Windows Service; Macs use a launchd daemon. There is
+a single runtime: the Agent only runs work allowed by local capabilities declared in `agent.conf`,
+API assignments, and typed jobs.
 
 PABX diagnostics are typed read-only jobs, never browser-provided shell commands. The
 `trunk.registration.status`, `trunk.registration.list`, `extension.registration.status` and
@@ -21,12 +19,12 @@ the extensions of an assigned PABX account. The API owns authorization, tenant s
 resolution, and the bounded payload; the Agent only performs the fixed local engine query.
 
 Trunk registration jobs also return `insight` (single trunk) or `lastFailure` (each trunk of a
-list): the last SIP failure code the engine logged for that trunk (`/var/log/freeswitch/freeswitch.log`
-or `/var/log/asterisk/messages`, last 1 MiB), the runtime destination/contact, and the local SIP
-binding. When a single trunk is not registered, the Agent sends one unauthenticated `REGISTER`
-(`Expires: 0`, no credentials, UDP or TCP) to the runtime destination to report whether the
-registrar answers this host and which realm it announces; it never sends credentials and cannot
-create or change a provider binding.
+list): the last SIP failure code the engine logged for that trunk
+(`/var/log/freeswitch/freeswitch.log` or `/var/log/asterisk/messages`, last 1 MiB), the runtime
+destination/contact, and the local SIP binding. When a single trunk is not registered, the Agent
+sends one unauthenticated `REGISTER` (`Expires: 0`, no credentials, UDP or TCP) to the runtime
+destination to report whether the registrar answers this host and which realm it announces; it never
+sends credentials and cannot create or change a provider binding.
 
 ## Contract
 
@@ -37,8 +35,9 @@ create or change a provider binding.
 - Windows installer: `scripts/install-agent-windows.ps1`
 - Linux uninstaller: `scripts/uninstall-agent.sh`
 - Windows uninstaller: `scripts/uninstall-agent-windows.ps1`
-- macOS installer/updater/uninstaller: `scripts/install-agent-macos.sh`, `scripts/update-agent-macos.sh`,
-  `scripts/uninstall-agent-macos.sh` (bash 3.2; contract in `docs/macos-agent.md`)
+- macOS installer/updater/uninstaller: `scripts/install-agent-macos.sh`,
+  `scripts/update-agent-macos.sh`, `scripts/uninstall-agent-macos.sh` (bash 3.2; contract in
+  `docs/macos-agent.md`)
 - macOS service: launchd daemon `cloud.manaos.mnscloud.agent`
 - Linux service: `mnscloud-agent.service`
 - Windows service: `MNSCloudAgent`
@@ -128,8 +127,8 @@ installer consumes it, and the API returns the long-lived Agent runtime token di
 server. The browser never receives the runtime token. The token is stored in
 `/var/lib/mnscloud/agent/agent.token`.
 
-Right after boot, `unattended-upgrades`/apt-daily often hold the dpkg or apt lists lock. The
-Linux installer waits for those locks before any apt/dpkg command (up to 600s, override with
+Right after boot, `unattended-upgrades`/apt-daily often hold the dpkg or apt lists lock. The Linux
+installer waits for those locks before any apt/dpkg command (up to 600s, override with
 `MNSCLOUD_APT_LOCK_TIMEOUT`) and logs progress every 30s, instead of failing with exit 100.
 
 ## Windows Installation
@@ -218,15 +217,16 @@ PABX, and future managed runtimes.
 
 Every Linux install/update also converges the restricted `mns-diagnostics` SSH account from
 [diagnostics/](diagnostics/) through `scripts/install-diagnostics.sh` (install with the approved
-public key when missing, in-place update otherwise, no change when current). Failures never
-block the Agent. Contract and allowlist: [docs/ssh-diagnostics.md](docs/ssh-diagnostics.md).
+public key when missing, in-place update otherwise, no change when current). Failures never block
+the Agent. Contract and allowlist: [docs/ssh-diagnostics.md](docs/ssh-diagnostics.md).
 
 ## Security inventory
 
 When the platform enables it for the Agent, the Agent keeps a read-only software inventory (OS,
 packages or Windows programs and KBs, listening ports, reboot pending) under a resource cap
 (`mnscloud-security.slice` on Linux, Idle priority on Windows), at most once per 24 h plus package
-changes. The heartbeat carries only its hash. See [docs/security-inventory.md](docs/security-inventory.md).
+changes. The heartbeat carries only its hash. See
+[docs/security-inventory.md](docs/security-inventory.md).
 
 ## Cyber Security edge profiles
 
@@ -479,75 +479,73 @@ subprocess with the exact service permission flags on Linux and Windows.
 
 ## Resource telemetry visualization
 
-The Agent monitoring panel is available as a shared dialog and full page, with a
-paginated fleet overview. API/DB enforce effective master authority or tenant Agent
-read permission and persisted ownership; resource names are private scoped data.
-Network counter deltas provide receive/send bits per second, packets per second,
-errors/drops per second and optional Linux interface link state. Warmup, counter
-reset, interface recreation and gaps over five minutes omit rates instead of
-fabricating zero. The Linux collector reads fixed local commands only, excludes
-loopback, and bounds discovery to 32 interfaces and 32 local filesystem mounts.
-The first version adds resource observations on Linux; other platforms retain their
-existing host CPU/memory/system-disk measurements and report no resource series.
-Link capacity, active latency/loss probes, SNMP, disk I/O throughput and alert rules
-are not implemented by this collector. Link state is optional when `ip` is missing
-or the OS reports unknown. Filesystem observations are space usage, not block I/O.
+The Agent monitoring panel is available as a shared dialog and full page, with a paginated fleet
+overview. API/DB enforce effective master authority or tenant Agent read permission and persisted
+ownership; resource names are private scoped data. Network counter deltas provide receive/send bits
+per second, packets per second, errors/drops per second and optional Linux interface link state.
+Warmup, counter reset, interface recreation and gaps over five minutes omit rates instead of
+fabricating zero. The Linux collector reads fixed local commands only, excludes loopback, and bounds
+discovery to 32 interfaces and 32 local filesystem mounts. The first version adds resource
+observations on Linux; other platforms retain their existing host CPU/memory/system-disk
+measurements and report no resource series. Link capacity, active latency/loss probes, SNMP, disk
+I/O throughput and alert rules are not implemented by this collector. Link state is optional when
+`ip` is missing or the OS reports unknown. Filesystem observations are space usage, not block I/O.
 
-Canonical SQL owns twelve resource metric seeds and four new procedures. Existing
-production DBs receive it only through a released `mnscloud-db` tag and the Agent reconcile,
-never by running `scripts/update-schema.py` by hand. DB must precede API and Agent;
-the App follows after endpoint validation. Catalog promotion never applies SQL.
-There is no separate persistent migration definition.
+Canonical SQL owns twelve resource metric seeds and four new procedures. Existing production DBs
+receive it only through a released `mnscloud-db` tag and the Agent reconcile, never by running
+`scripts/update-schema.py` by hand. DB must precede API and Agent; the App follows after endpoint
+validation. Catalog promotion never applies SQL. There is no separate persistent migration
+definition.
 
-Per-Agent active network/filesystem resources are capped at 64. New resource names
-beyond the cap require administrator review; resources are not automatically deleted.
-Ingestion is serialized on the Agent row and throttled to 30 seconds per resource.
-History accepts only 1,24,168 hours, groups on read into approximately 120 buckets
-per series and returns at most 2048 points for one owned resource. A seven-day filter
-bounds reads. Cleanup remains bounded per resource on ingestion; disconnected
-resources do not trigger cleanup. A global retention worker and persistent rollups
+Per-Agent active network/filesystem resources are capped at 64. New resource names beyond the cap
+require administrator review; resources are not automatically deleted. Ingestion is serialized on
+the Agent row and throttled to 30 seconds per resource. History accepts only 1,24,168 hours, groups
+on read into approximately 120 buckets per series and returns at most 2048 points for one owned
+resource. A seven-day filter bounds reads. Cleanup remains bounded per resource on ingestion;
+disconnected resources do not trigger cleanup. A global retention worker and persistent rollups
 remain future work; do not claim unlimited scale or offline-resource cleanup.
 
-Fleet pages contain at most 25 Agents; the App requests 12 in one SQL-backed request.
-Latest host observations older than three minutes are visibly stale; samples older
-than 15 minutes are omitted in the fleet view. Interface sums use recent observations
-and may count traffic on both physical and virtual interfaces. Network/detail history
-supports both directions on one scale, missing intervals stay gaps, and a measurement
-table is available for accessibility. Read polling pauses in hidden tabs, stops on
-component destruction and backs off after failures. No SSH or runtime jobs are sent
-when opening a visualization. Raw measurements remain authoritative; displayed bucket
-averages are not claimed as instantaneous values.
+Fleet pages contain at most 25 Agents; the App requests 12 in one SQL-backed request. Latest host
+observations older than three minutes are visibly stale; samples older than 15 minutes are omitted
+in the fleet view. Interface sums use recent observations and may count traffic on both physical and
+virtual interfaces. Network/detail history supports both directions on one scale, missing intervals
+stay gaps, and a measurement table is available for accessibility. Read polling pauses in hidden
+tabs, stops on component destruction and backs off after failures. No SSH or runtime jobs are sent
+when opening a visualization. Raw measurements remain authoritative; displayed bucket averages are
+not claimed as instantaneous values.
 
 ## Per-module database principals
 
 Each module host connects to MariaDB with its own account (mnscloud-db `docs/db-patterns.md` →
 Per-module database principals). `database.principal` jobs carry only a lease and a step:
 
-- `create` / `revoke` (also the `legacy` retirement of a pre-principal account) run on the DB host (`mnscloud.database.principal.v1`, advertised when the
-  schema-release executor and `/etc/mnscloud/db.env` exist) with `scripts/database-principal.py` of
-  the applied DB release (immutable verified release worktree, like the Authentication principal).
+- `create` / `revoke` (also the `legacy` retirement of a pre-principal account) run on the DB host
+  (`mnscloud.database.principal.v1`, advertised when the schema-release executor and
+  `/etc/mnscloud/db.env` exist) with `scripts/database-principal.py` of the applied DB release
+  (immutable verified release worktree, like the Authentication principal).
 - `deliver` runs on the module host (`mnscloud.module.database.credential.v1`, advertised when
   `python3` and an adapter of a supported module exist: `api` → `/opt/mnscloud/mnscloud-api`,
-  `workers` → `/opt/mnscloud/mnscloud-workers`, `asterisk-realtime` → `/opt/mnscloud/mnscloud-asterisk`)
-  with that checkout's
-  `scripts/apply-database-credential.py`, which switches the credential, restarts the module and
-  proves database health or restores the previous file.
+  `workers` → `/opt/mnscloud/mnscloud-workers`, `asterisk-realtime` →
+  `/opt/mnscloud/mnscloud-asterisk`) with that checkout's `scripts/apply-database-credential.py`,
+  which switches the credential, restarts the module and proves database health or restores the
+  previous file.
 
 Material arrives over the authenticated Agent channel and goes to the adapter on stdin only; adapter
-output is never logged or forwarded, only fixed result codes. After a successful step the Agent never
-reports a failure (that would retire an account already in use, e.g. when an API node restarts its
-own API): it retries the success report and otherwise lets the lease expire so the idempotent
+output is never logged or forwarded, only fixed result codes. After a successful step the Agent
+never reports a failure (that would retire an account already in use, e.g. when an API node restarts
+its own API): it retries the success report and otherwise lets the lease expire so the idempotent
 adapter runs again.
 
 ## Authentication installation lifecycle
 
 The Agent remains installed/enrolled before Authentication bootstrap. Installing or removing that
 module never replaces Agent identity. The DB host advertises
-`mnscloud.database.authentication.principal.v1` when its schema-release executor and private DB environment exist. It resolves the adapter from
-the control plane's recorded applied DB tag/schema digest using an immutable verified release
-worktree, preserving the DB base checkout. `authentication.database.principal` jobs carry identifiers/leases only; the Agent
-fetches material over its authenticated channel and passes it through stdin to the fixed adapter.
-Sensitive stdout is captured only for the authenticated result callback, never logged.
+`mnscloud.database.authentication.principal.v1` when its schema-release executor and private DB
+environment exist. It resolves the adapter from the control plane's recorded applied DB tag/schema
+digest using an immutable verified release worktree, preserving the DB base checkout.
+`authentication.database.principal` jobs carry identifiers/leases only; the Agent fetches material
+over its authenticated channel and passes it through stdin to the fixed adapter. Sensitive stdout is
+captured only for the authenticated result callback, never logged.
 
 Installed Authentication hosts advertise `mnscloud.authentication.lifecycle.v1` and execute
 `authentication.server.lifecycle` through the fixed release-owned lifecycle adapter. Rotation and

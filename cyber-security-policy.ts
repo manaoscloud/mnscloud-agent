@@ -301,7 +301,10 @@ export function usableBouncerApiKey(value: string) {
  * the API does not know it). The key is read from the file inside the command and sent on stdin to
  * curl, so it never appears in argv, output or logs.
  */
-export function bouncerApiKeyCheckCommand(apiUrl: string, configPath = CROWDSEC_BOUNCER_CONFIG_PATH) {
+export function bouncerApiKeyCheckCommand(
+  apiUrl: string,
+  configPath = CROWDSEC_BOUNCER_CONFIG_PATH,
+) {
   const url = `${apiUrl.replace(/\/+$/, "")}/v1/decisions?ip=127.0.0.1`;
   return [
     `k="$(awk -F': *' '/^api_key:/ {v=$2; gsub(/[[:space:]"'"'"']/, "", v); print v; exit}' '${configPath}')"`,

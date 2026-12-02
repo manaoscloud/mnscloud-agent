@@ -1,7 +1,4 @@
-import {
-  assertEquals,
-  assertRejects,
-} from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
   prepareSchemaRelease,
   pruneSchemaArtifacts,
@@ -52,9 +49,7 @@ Deno.test("schema release validates tag and origin before checkout, preserves ba
       Error,
       "semver",
     );
-    await assertRejects(() =>
-      prepareSchemaRelease(repo, "v0.1.1;touch x", digest, run)
-    );
+    await assertRejects(() => prepareSchemaRelease(repo, "v0.1.1;touch x", digest, run));
     origin = "https://example.invalid/other.git";
     await assertRejects(
       () => prepareSchemaRelease(repo, "v0.1.1", digest, run),

@@ -1216,7 +1216,9 @@ export type MacFacts = {
 
 /** Strips one pair of surrounding double quotes. */
 function unquote(value: string) {
-  return value.length >= 2 && value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value;
+  return value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+    ? value.slice(1, -1)
+    : value;
 }
 
 /** `defaults read <plist>` of a flat domain: `Key = value;` lines (quotes removed). */
@@ -1285,33 +1287,69 @@ function macUpdateChecks(facts: MacFacts): HardeningCheck[] {
   const pending = facts.pendingUpdates;
   return [
     // Absent keys keep the macOS defaults: check, critical and security data updates on.
-    check("mac.update_check", "CIS macOS", "medium",
+    check(
+      "mac.update_check",
+      "CIS macOS",
+      "medium",
       updates ? passIf(flag(updates, "AutomaticCheckEnabled", true)) : "error",
-      `AutomaticCheckEnabled=${updates?.get("AutomaticCheckEnabled") ?? "default"}`),
-    check("mac.security_updates", "CIS macOS", "high",
+      `AutomaticCheckEnabled=${updates?.get("AutomaticCheckEnabled") ?? "default"}`,
+    ),
+    check(
+      "mac.security_updates",
+      "CIS macOS",
+      "high",
       updates
-        ? passIf(flag(updates, "CriticalUpdateInstall", true) && flag(updates, "ConfigDataInstall", true))
+        ? passIf(
+          flag(updates, "CriticalUpdateInstall", true) && flag(updates, "ConfigDataInstall", true),
+        )
         : "error",
-      `CriticalUpdateInstall=${updates?.get("CriticalUpdateInstall") ?? "default"} ConfigDataInstall=${
-        updates?.get("ConfigDataInstall") ?? "default"
-      }`),
-    check("mac.auto_install", "CIS macOS", "medium",
+      `CriticalUpdateInstall=${
+        updates?.get("CriticalUpdateInstall") ?? "default"
+      } ConfigDataInstall=${updates?.get("ConfigDataInstall") ?? "default"}`,
+    ),
+    check(
+      "mac.auto_install",
+      "CIS macOS",
+      "medium",
       updates ? passIf(flag(updates, "AutomaticallyInstallMacOSUpdates", false)) : "error",
-      `AutomaticallyInstallMacOSUpdates=${updates?.get("AutomaticallyInstallMacOSUpdates") ?? "default"}`),
+      `AutomaticallyInstallMacOSUpdates=${
+        updates?.get("AutomaticallyInstallMacOSUpdates") ?? "default"
+      }`,
+    ),
     pendingCheck(pending),
   ];
 }
 
 function pendingCheck(pending: string[] | null): HardeningCheck {
-  if (pending === null) return check("mac.updates_pending", "CIS macOS", "high", "error", "softwareupdate failed");
-  return check("mac.updates_pending", "CIS macOS", "high", passIf(pending.length === 0),
-    pending.length ? pending.join(", ") : "No new software available");
+  if (pending === null) {
+    return check("mac.updates_pending", "CIS macOS", "high", "error", "softwareupdate failed");
+  }
+  return check(
+    "mac.updates_pending",
+    "CIS macOS",
+    "high",
+    passIf(pending.length === 0),
+    pending.length ? pending.join(", ") : "No new software available",
+  );
 }
 
 function sshPasswordCheck(sshOn: boolean, password: string | undefined): HardeningCheck {
-  if (!sshOn) return check("mac.ssh_password_auth", "CIS macOS", "medium", "not_applicable", "Remote Login is off");
-  return check("mac.ssh_password_auth", "CIS macOS", "medium",
-    password === undefined ? "error" : passIf(password === "no"), `PasswordAuthentication ${password ?? "unknown"}`);
+  if (!sshOn) {
+    return check(
+      "mac.ssh_password_auth",
+      "CIS macOS",
+      "medium",
+      "not_applicable",
+      "Remote Login is off",
+    );
+  }
+  return check(
+    "mac.ssh_password_auth",
+    "CIS macOS",
+    "medium",
+    password === undefined ? "error" : passIf(password === "no"),
+    `PasswordAuthentication ${password ?? "unknown"}`,
+  );
 }
 
 function macAccessChecks(facts: MacFacts): HardeningCheck[] {
@@ -1319,15 +1357,29 @@ function macAccessChecks(facts: MacFacts): HardeningCheck[] {
   const password = facts.sshd?.get("passwordauthentication");
   return [
     sshPasswordCheck(sshOn, password),
-    check("mac.screen_sharing", "CIS macOS", "medium",
+    check(
+      "mac.screen_sharing",
+      "CIS macOS",
+      "medium",
       facts.launchdDisabled ? passIf(!serviceOn(facts, "com.apple.screensharing")) : "error",
-      serviceOn(facts, "com.apple.screensharing") ? "Screen Sharing is on" : "Screen Sharing is off"),
-    check("mac.guest_account", "CIS macOS", "medium",
+      serviceOn(facts, "com.apple.screensharing")
+        ? "Screen Sharing is on"
+        : "Screen Sharing is off",
+    ),
+    check(
+      "mac.guest_account",
+      "CIS macOS",
+      "medium",
       facts.loginWindow ? passIf(!flag(facts.loginWindow, "GuestEnabled", false)) : "error",
-      `GuestEnabled=${facts.loginWindow?.get("GuestEnabled") ?? "default"}`),
-    check("mac.auto_login", "CIS macOS", "high",
+      `GuestEnabled=${facts.loginWindow?.get("GuestEnabled") ?? "default"}`,
+    ),
+    check(
+      "mac.auto_login",
+      "CIS macOS",
+      "high",
       facts.loginWindow ? passIf(!facts.loginWindow.get("autoLoginUser")) : "error",
-      facts.loginWindow?.get("autoLoginUser") ? "Automatic login is on" : "Automatic login is off"),
+      facts.loginWindow?.get("autoLoginUser") ? "Automatic login is on" : "Automatic login is off",
+    ),
   ];
 }
 
@@ -1336,23 +1388,50 @@ export function evaluateMacos(facts: MacFacts): HardeningCheck[] {
   const fileVault = facts.fileVault ?? "";
   const firewall = facts.firewall ?? "";
   return [
-    check("mac.filevault", "CIS macOS", "high",
-      facts.fileVault === null ? "error" : passIf(/FileVault is On/i.test(fileVault)), fileVault),
-    check("mac.firewall", "CIS macOS", "medium",
-      facts.firewall === null ? "error" : passIf(/enabled|State = [12]/i.test(firewall) && !/disabled/i.test(firewall)),
-      firewall),
-    check("mac.firewall_stealth", "CIS macOS", "low",
-      facts.stealth === null ? "error" : passIf(/stealth mode is on|enabled/i.test(facts.stealth)), facts.stealth),
-    check("mac.gatekeeper", "CIS macOS", "high",
-      facts.gatekeeper === null ? "error" : passIf(/assessments enabled/i.test(facts.gatekeeper)), facts.gatekeeper),
-    check("mac.sip", "CIS macOS", "high",
-      facts.sip === null ? "error" : passIf(/status:\s*enabled/i.test(facts.sip)), facts.sip),
+    check(
+      "mac.filevault",
+      "CIS macOS",
+      "high",
+      facts.fileVault === null ? "error" : passIf(/FileVault is On/i.test(fileVault)),
+      fileVault,
+    ),
+    check(
+      "mac.firewall",
+      "CIS macOS",
+      "medium",
+      facts.firewall === null
+        ? "error"
+        : passIf(/enabled|State = [12]/i.test(firewall) && !/disabled/i.test(firewall)),
+      firewall,
+    ),
+    check(
+      "mac.firewall_stealth",
+      "CIS macOS",
+      "low",
+      facts.stealth === null ? "error" : passIf(/stealth mode is on|enabled/i.test(facts.stealth)),
+      facts.stealth,
+    ),
+    check(
+      "mac.gatekeeper",
+      "CIS macOS",
+      "high",
+      facts.gatekeeper === null ? "error" : passIf(/assessments enabled/i.test(facts.gatekeeper)),
+      facts.gatekeeper,
+    ),
+    check(
+      "mac.sip",
+      "CIS macOS",
+      "high",
+      facts.sip === null ? "error" : passIf(/status:\s*enabled/i.test(facts.sip)),
+      facts.sip,
+    ),
     ...macUpdateChecks(facts),
     ...macAccessChecks(facts),
   ];
 }
 
-const XPROTECT_PLIST = "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist";
+const XPROTECT_PLIST =
+  "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist";
 
 /** XProtect is built in and updated by macOS: state only, no actions. */
 export function xprotectState(facts: MacFacts): AntivirusState {
@@ -1404,8 +1483,12 @@ export async function collectMacFacts(deps: PostureDeps): Promise<MacFacts> {
   const seconds = Number(mtime);
   return {
     fileVault: await macCommand(deps, "/usr/bin/fdesetup", ["status"]),
-    firewall: await macCommand(deps, "/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getglobalstate"]),
-    stealth: await macCommand(deps, "/usr/libexec/ApplicationFirewall/socketfilterfw", ["--getstealthmode"]),
+    firewall: await macCommand(deps, "/usr/libexec/ApplicationFirewall/socketfilterfw", [
+      "--getglobalstate",
+    ]),
+    stealth: await macCommand(deps, "/usr/libexec/ApplicationFirewall/socketfilterfw", [
+      "--getstealthmode",
+    ]),
     gatekeeper: await macCommand(deps, "/usr/sbin/spctl", ["--status"]),
     sip: await macCommand(deps, "/usr/bin/csrutil", ["status"]),
     // An absent domain is an empty map: macOS defaults apply.
@@ -1489,7 +1572,11 @@ export async function runAntivirusAction(
       platform: "macos",
       antivirus: xprotectState(facts),
       threats: [],
-      actionResult: { action, outcome: "failed", message: "macOS updates and runs XProtect by itself" },
+      actionResult: {
+        action,
+        outcome: "failed",
+        message: "macOS updates and runs XProtect by itself",
+      },
       durationMs: deps.now().getTime() - started,
     };
   }

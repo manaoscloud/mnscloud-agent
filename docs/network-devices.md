@@ -1,19 +1,19 @@
 # Network devices (Cyber Security V9)
 
-Job `cyber.security.network-device.collect`, capability `cyber.security.network-device.v1`
-(every Agent). Module: `network-device.ts`.
+Job `cyber.security.network-device.collect`, capability `cyber.security.network-device.v1` (every
+Agent). Module: `network-device.ts`.
 
 ## What the Agent does
 
-- The platform registers a router, firewall or switch with a collector Agent on the same network
-  and queues one job per device (daily, or "collect now"). The payload carries only `deviceUUID`.
-- The Agent asks `POST /agent/cyber-security/network-devices/<job>/material` for the address,
-  UDP port, SNMP version and credential. The API answers only for a job leased by this Agent; the
+- The platform registers a router, firewall or switch with a collector Agent on the same network and
+  queues one job per device (daily, or "collect now"). The payload carries only `deviceUUID`.
+- The Agent asks `POST /agent/cyber-security/network-devices/<job>/material` for the address, UDP
+  port, SNMP version and credential. The API answers only for a job leased by this Agent; the
   credential stays in memory for this job and is never logged or written to disk.
 - Read-only: SNMP **GET** of a fixed list of objects, never SET, WALK or BULK:
   - SNMPv2-MIB `sysDescr`, `sysObjectID`, `sysUpTime`, `sysName`;
-  - one version (and model) object per vendor: MikroTik `mtxrLicVersion`/`mtxrBoardName`,
-    Fortinet `fgSysVersion`, Palo Alto `panSysSwVersion`/`panChassisType`, SonicWall
+  - one version (and model) object per vendor: MikroTik `mtxrLicVersion`/`mtxrBoardName`, Fortinet
+    `fgSysVersion`, Palo Alto `panSysSwVersion`/`panChassisType`, SonicWall
     `snwlSysFirmwareVersion`/`snwlSysModel`. Cisco IOS XE, Cisco ASA and Juniper Junos report the
     version in `sysDescr`.
 - SNMP v2c (community) or v3 (USM): authentication SHA (HMAC-SHA-96) or SHA-256 (HMAC-SHA-256-192,
@@ -25,8 +25,18 @@ Job `cyber.security.network-device.collect`, capability `cyber.security.network-
 ## Result
 
 ```json
-{"networkDevice":1,"deviceUUID":"...","sysName":"fw-edge","sysDescr":"...","sysObjectId":"1.3.6.1.4.1.12356...",
- "vendor":"fortinet_fortios","model":"FGT60F","version":"7.2.5","uptimeSeconds":86400,"durationMs":120}
+{
+  "networkDevice": 1,
+  "deviceUUID": "...",
+  "sysName": "fw-edge",
+  "sysDescr": "...",
+  "sysObjectId": "1.3.6.1.4.1.12356...",
+  "vendor": "fortinet_fortios",
+  "model": "FGT60F",
+  "version": "7.2.5",
+  "uptimeSeconds": 86400,
+  "durationMs": 120
+}
 ```
 
 `vendor` is one of `mikrotik_routeros`, `fortinet_fortios`, `cisco_iosxe`, `cisco_asa`,
