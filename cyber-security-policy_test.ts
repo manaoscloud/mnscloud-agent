@@ -5,8 +5,8 @@ import {
 } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
   blocklistCommands,
-  bouncerApiKeyCheckCommand,
   blocklistDuration,
+  bouncerApiKeyCheckCommand,
   CROWDSEC_LIST_REASON,
   CROWDSEC_REPOSITORY_KEY_FINGERPRINTS,
   crowdSecFailureDiagnosticCommand,
@@ -197,7 +197,10 @@ Deno.test({
       const path = `${dir}/bouncer.yaml`;
       await Deno.writeTextFile(path, `mode: nftables\n${line}\n`);
       const output = await new Deno.Command("sh", {
-        args: ["-c", keyState.replace("/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml", path)],
+        args: [
+          "-c",
+          keyState.replace("/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml", path),
+        ],
       }).output();
       const text = new TextDecoder().decode(output.stdout);
       assertStringIncludes(text, `bouncer api_key: ${state}`);
@@ -225,10 +228,13 @@ Deno.test({
   name: "the key check reports 403 for a refused key and never puts the key in argv",
   ignore: Deno.build.os === "windows",
 }, async () => {
-  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, (request) =>
-    new Response("null", {
-      status: request.headers.get("x-api-key") === "GOODKEY" ? 200 : 403,
-    }));
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    (request) =>
+      new Response("null", {
+        status: request.headers.get("x-api-key") === "GOODKEY" ? 200 : 403,
+      }),
+  );
   const dir = await Deno.makeTempDir();
   try {
     const { port } = server.addr as Deno.NetAddr;

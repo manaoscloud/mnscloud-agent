@@ -46,8 +46,7 @@ export async function prepareSchemaRelease(
   if (!/^[a-f0-9]{40,64}$/.test(commit)) {
     throw new Error("Invalid DB release commit.");
   }
-  const directory =
-    `${repo}-releases/${releaseTag}-${expectedSha256.toLowerCase()}`;
+  const directory = `${repo}-releases/${releaseTag}-${expectedSha256.toLowerCase()}`;
   let exists = false;
   try {
     await Deno.lstat(directory);

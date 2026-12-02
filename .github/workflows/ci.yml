@@ -29,6 +29,8 @@ jobs:
           deno-version: v2.x
       - name: Type check
         run: deno task check
+      - name: Format check
+        run: deno fmt --check
       - name: Installed runtime package
         run: python scripts/test-runtime-package.py
       - name: Host metrics tests
