@@ -258,6 +258,9 @@ Deno.test("ThemeDomain App vhosts include the access gateway relays in http and 
   assertEquals(https.split(include).length - 1, 2);
   const http = renderNginxEdgeDomainConfig(config, "app.example.test", false);
   assertEquals(http.split(include).length - 1, 1);
+  assertEquals(https.split("client_max_body_size 51m;").length - 1, 2);
+  assertEquals(http.split("client_max_body_size 51m;").length - 1, 1);
+  assertEquals(http.includes("proxy_next_upstream off;"), true);
 });
 
 Deno.test("ThemeDomain site vhosts declare their own site CSP map and use it on the site root", () => {

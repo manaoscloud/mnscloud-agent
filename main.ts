@@ -3577,6 +3577,22 @@ ${frontendSecurityHeaders("    ", rootSurface, siteCsp)}
 
   include /etc/nginx/mnscloud/access-gateways/*.conf;
 
+    # Audio upload: 50 MiB file plus bounded multipart framing; other routes keep their limits.
+    location ~ "^/api/v1/voip/pabx/media-files/[0-9a-fA-F-]{32,36}/upload$" {
+        client_max_body_size 51m;
+        client_body_timeout 180s;
+        proxy_request_buffering off;
+        proxy_next_upstream off;
+        proxy_http_version 1.1;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass ${apiUpstream};
+    }
+
   location ^~ /api/v1/filesystem/transfers/ {
     include /etc/nginx/mnscloud/snippets/proxy-filesystem-transfer.conf;
     proxy_pass $mnscloud_filesystem_upstream;
@@ -3673,6 +3689,22 @@ ${frontendSecurityHeaders("    ", rootSurface, siteCsp)}
   ${envJsBlock}
 
   include /etc/nginx/mnscloud/access-gateways/*.conf;
+
+    # Audio upload: 50 MiB file plus bounded multipart framing; other routes keep their limits.
+    location ~ "^/api/v1/voip/pabx/media-files/[0-9a-fA-F-]{32,36}/upload$" {
+        client_max_body_size 51m;
+        client_body_timeout 180s;
+        proxy_request_buffering off;
+        proxy_next_upstream off;
+        proxy_http_version 1.1;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass ${apiUpstream};
+    }
 
   location ^~ /api/v1/filesystem/transfers/ {
     include /etc/nginx/mnscloud/snippets/proxy-filesystem-transfer.conf;
