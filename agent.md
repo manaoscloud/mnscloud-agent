@@ -864,3 +864,9 @@ ping acknowledgement no older than 15 seconds. Missing permissions, warmup, disc
 acknowledgement or parser limits yield null, never a synthetic zero. Fixed keepalives run every ten
 seconds; frames and buckets have hard bounds. No event identifiers or raw event bodies are sent to
 the API or logged.
+
+## PABX audio uploads
+
+The media upload route allows a 51 MiB multipart request (50 MiB audio plus framing). It streams the
+body with a 180-second idle timeout and never retries a POST on another upstream. All other routes
+retain their existing body limits. The API enforces the file limit.
