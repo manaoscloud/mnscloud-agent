@@ -16,12 +16,12 @@
   },
   "channels": {
     "stable": {
-      "version": "1.0.66",
-      "ref": "v1.0.66",
+      "version": "1.0.203",
+      "ref": "v1.0.203",
       "minimumVersion": "1.0.0",
-      "releasedAt": "2026-08-08T14:33:10Z",
+      "releasedAt": "2026-12-03T13:36:29Z",
       "autoUpdate": false,
-      "sourceSha": "4c391410fc98a8232b4fa3898702c960fa5e7d47"
+      "sourceSha": "af9d9e2b14af894e1b41ce0818fa31aae096eac1"
     },
     "candidate": {
       "version": "1.0.4",
