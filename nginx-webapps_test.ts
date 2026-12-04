@@ -37,6 +37,7 @@ Deno.test("hosts without the proxy flag keep the legacy ini and env merge", () =
     "/pulse/",
     "/customer-portal/",
     "/pos/",
+    "/conversations-app/",
     "/extra/",
   ]);
   assertEquals(nginxEdgeWebapps(legacyIni, {}).nginxEdgeWebappsEnabled, false);
@@ -196,4 +197,14 @@ Deno.test("website surface: the institutional site runs its own scripts, is neve
   assertEquals(website.includes("script-src 'none'"), false);
   assertEquals(website.includes("geolocation=(), microphone=(), camera=()"), true);
   assertEquals(website.split("\n").every((line) => line.startsWith("  add_header ")), true);
+});
+
+Deno.test("the conversations app path is a default and an env path, published once", () => {
+  assertEquals(DEFAULT_NGINX_EDGE_WEBAPPS_PATHS.split(",").includes("/conversations-app/"), true);
+  const settings = nginxEdgeWebapps(legacyIni, {
+    MNSCLOUD_ENABLE_WEBAPPS_PROXY: "true",
+    MNSCLOUD_CONVERSATIONS_APP_PATH: "/conversations-app/",
+    MNSCLOUD_WEBAPPS_PATHS: "/conversations-app/",
+  });
+  assertEquals(settings.nginxEdgeWebappsPaths, ["/conversations-app/"]);
 });
