@@ -97,8 +97,11 @@ Deno.test("the softphone path comes from MNSCLOUD_PHONEWEB_PATH, defaulting to /
     MNSCLOUD_ENABLE_WEBAPPS_PROXY: "true",
     MNSCLOUD_PHONEWEB_PATH: "phone",
   });
-  assertEquals(custom.nginxEdgeSoftphonePaths, ["/phone/"]);
-  assertEquals(nginxEdgeWebapps(legacyIni, {}).nginxEdgeSoftphonePaths, ["/phoneweb/"]);
+  assertEquals(custom.nginxEdgeSoftphonePaths, ["/phone/", "/conversations-app/"]);
+  assertEquals(nginxEdgeWebapps(legacyIni, {}).nginxEdgeSoftphonePaths, [
+    "/phoneweb/",
+    "/conversations-app/",
+  ]);
   assertEquals(nginxEdgeWebapps(legacyIni, {}).nginxEdgeScannerPaths, ["/pos/"]);
   assertEquals(nginxEdgeWebapps(legacyIni, {}).nginxEdgeTimeclockPaths, ["/pulse/"]);
   assertEquals(nginxEdgeWebapps(legacyIni, {}).nginxEdgeFieldPaths, ["/infragis-mobile/"]);
