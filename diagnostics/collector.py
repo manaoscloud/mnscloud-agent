@@ -54,7 +54,7 @@ USER_MASKED_LOGS = {'freeradius'}
 BRACKETED = re.compile(r'\[[^\]]{0,256}\]')
 # Root-controlled module checkouts reported by versions in addition to FILES.
 CHECKOUTS = ('asterisk', 'freeswitch', 'kamailio-softswitch', 'opensips-sbc', 'media', 'turn',
-             'kamailio-webrtc', 'webapps', 'agent')
+             'kamailio-webrtc', 'webapps', 'agent', 'isp-edge')
 LOG_TEXT_LINES = 120
 DB_RELEASES = Path('/opt/mnscloud/mnscloud-db-releases')
 DB_RELEASE = re.compile(r'v(\d+\.\d+\.\d+)-[a-f0-9]{64}')
