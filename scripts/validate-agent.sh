@@ -105,6 +105,10 @@ command_path_from_capability() {
     mnscloud.logs.update) printf '%s\n' "/opt/mnscloud/mnscloud-logs/scripts/update-logs.sh" ;;
     mnscloud.dns.update) printf '%s\n' "/opt/mnscloud/mnscloud-dns/scripts/update-dns.sh" ;;
     mnscloud.access-gateway.update) printf '%s\n' "/opt/mnscloud/mnscloud-access-gateway/scripts/update-access-gateway.sh" ;;
+    mnscloud.isp-edge.update) printf '%s\n' "/opt/mnscloud/mnscloud-isp-edge/scripts/update-isp-edge.sh" ;;
+    network.access.provision.v1)
+      grep -Eq '^[[:space:]]*ISP_EDGE_ENABLED=("?)1\1[[:space:]]*$' /etc/mnscloud/isp-edge.env 2>/dev/null || return 1
+      printf '%s\n' "/opt/mnscloud/mnscloud-isp-edge/scripts/update-isp-edge.sh" ;;
     mnscloud.freeswitch.update) printf '%s\n' "/opt/mnscloud/mnscloud-freeswitch/scripts/update-freeswitch.sh" ;;
     mnscloud.asterisk.update) printf '%s\n' "/opt/mnscloud/mnscloud-asterisk/scripts/update-asterisk.sh" ;;
     mnscloud.opensips-sbc.update) printf '%s\n' "/opt/mnscloud/mnscloud-opensips-sbc/scripts/update-opensips-sbc.sh" ;;
