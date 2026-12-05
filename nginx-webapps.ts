@@ -13,7 +13,7 @@ export type NginxEdgeWebappsSettings = {
   nginxEdgeWebappsEnabled: boolean;
   nginxEdgeWebappsUpstream: string;
   nginxEdgeWebappsPaths: string[];
-  /** Softphone clients (PhoneWeb): microphone allowed and framable by the App of the same origin. */
+  /** Softphone-like clients (PhoneWeb, Conversations app): microphone allowed and framable by the App of the same origin. */
   nginxEdgeSoftphonePaths: string[];
   /** Barcode scanning clients (POS): camera allowed for their own origin, nothing else opened. */
   nginxEdgeScannerPaths: string[];
@@ -28,7 +28,7 @@ export type NginxEdgeWebappsSettings = {
  * existing vhosts must pick up: the Agent re-renders every vhost once when its stored revision
  * differs.
  */
-export const NGINX_EDGE_RENDER_REVISION = "2026-12-03-pabx-media-upload";
+export const NGINX_EDGE_RENDER_REVISION = "2026-12-05-conversations-app-dock";
 
 export type EdgeSurface =
   | "app"
@@ -176,7 +176,14 @@ function normalizePath(value: string) {
 
 function softphonePaths(env: Record<string, string>) {
   const configured = list(env.MNSCLOUD_PHONEWEB_PATH).map(normalizePath).filter(Boolean);
-  return configured.length ? configured : ["/phoneweb/"];
+  // The Conversations attendant app is framed by the App (dock) and records voice notes too.
+  const conversations = list(env.MNSCLOUD_CONVERSATIONS_APP_PATH).map(normalizePath).filter(
+    Boolean,
+  );
+  return [
+    ...(configured.length ? configured : ["/phoneweb/"]),
+    ...(conversations.length ? conversations : ["/conversations-app/"]),
+  ];
 }
 
 function scannerPaths(env: Record<string, string>) {
