@@ -352,6 +352,15 @@ detect_executable_file() {
   [[ -x "$path" ]] && printf "true" || printf "false"
 }
 
+detect_isp_edge_enabled() {
+  if [[ -x /opt/mnscloud/mnscloud-isp-edge/scripts/update-isp-edge.sh ]] &&
+    grep -Eq '^[[:space:]]*ISP_EDGE_ENABLED=("?)1\1[[:space:]]*$' /etc/mnscloud/isp-edge.env 2>/dev/null; then
+    printf "true"
+  else
+    printf "false"
+  fi
+}
+
 agent_version() {
   if [[ -f "${AGENT_SOURCE_DIR}/VERSION" ]]; then
     tr -d '[:space:]' < "${AGENT_SOURCE_DIR}/VERSION"
@@ -524,6 +533,8 @@ mnscloud.authentication.update = $(detect_executable_file /opt/mnscloud/mnscloud
 mnscloud.logs.update = $(detect_executable_file /opt/mnscloud/mnscloud-logs/scripts/update-logs.sh)
 mnscloud.dns.update = $(detect_executable_file /opt/mnscloud/mnscloud-dns/scripts/update-dns.sh)
 mnscloud.access-gateway.update = $(detect_executable_file /opt/mnscloud/mnscloud-access-gateway/scripts/update-access-gateway.sh)
+mnscloud.isp-edge.update = $(detect_executable_file /opt/mnscloud/mnscloud-isp-edge/scripts/update-isp-edge.sh)
+network.access.provision.v1 = $(detect_isp_edge_enabled)
 mnscloud.freeswitch.update = $(detect_executable_file /opt/mnscloud/mnscloud-freeswitch/scripts/update-freeswitch.sh)
 mnscloud.asterisk.update = $(detect_executable_file /opt/mnscloud/mnscloud-asterisk/scripts/update-asterisk.sh)
 mnscloud.opensips-sbc.update = $(detect_executable_file /opt/mnscloud/mnscloud-opensips-sbc/scripts/update-opensips-sbc.sh)

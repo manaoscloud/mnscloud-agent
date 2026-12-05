@@ -412,6 +412,23 @@ async function isExecutableFile(path: string) {
   }
 }
 
+const NETWORK_ACCESS_PROVISION_CAPABILITY = "network.access.provision.v1";
+const ISP_EDGE_UPDATE_SCRIPT = "/opt/mnscloud/mnscloud-isp-edge/scripts/update-isp-edge.sh";
+const ISP_EDGE_ENV_PATH = "/etc/mnscloud/isp-edge.env";
+
+/** True when the ISP Edge updater is executable and its env file carries ISP_EDGE_ENABLED=1. */
+export async function ispEdgeEnabled(
+  scriptPath = ISP_EDGE_UPDATE_SCRIPT,
+  envPath = ISP_EDGE_ENV_PATH,
+) {
+  if (!await isExecutableFile(scriptPath)) return false;
+  try {
+    return (await loadKeyValueEnv(envPath)).ISP_EDGE_ENABLED?.trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
 async function applyRuntimeCapabilities(config: AgentConfig) {
   config.capabilities["mnscloud.filesystem.transfer.v1"] = !IS_WINDOWS &&
     await isExecutableFile("/usr/bin/python3") &&
@@ -457,6 +474,9 @@ async function applyRuntimeCapabilities(config: AgentConfig) {
       `${moduleRuntimeDir(name)}/scripts/update-${name}.sh`,
     );
   }
+  // ISP access provisioning runs only on hosts whose ISP Edge runtime is installed AND enabled.
+  config.capabilities[NETWORK_ACCESS_PROVISION_CAPABILITY] = !IS_WINDOWS &&
+    await ispEdgeEnabled();
   config.capabilities["mnscloud.freeswitch.update"] = await isExecutableFile(
     "/opt/mnscloud/mnscloud-freeswitch/scripts/update-freeswitch.sh",
   );
@@ -4695,10 +4715,11 @@ function assertSafeRuntimeUpdateRef(ref: string) {
  * converge with `scripts/update-<name>.sh` and private environment `/etc/mnscloud/<name>.env`.
  * New modules are added here instead of repeating the capability, version and update entries.
  */
-const CONVENTIONAL_MODULE_RUNTIMES = ["dns", "access-gateway"] as const;
+const CONVENTIONAL_MODULE_RUNTIMES = ["dns", "access-gateway", "isp-edge"] as const;
 const MODULE_RUNTIME_LABELS: Record<(typeof CONVENTIONAL_MODULE_RUNTIMES)[number], string> = {
   dns: "DNS",
   "access-gateway": "Access Gateway",
+  "isp-edge": "ISP Edge",
 };
 
 function moduleRuntimeDir(name: string) {
@@ -4709,7 +4730,7 @@ function moduleRuntimeDir(name: string) {
  * Private runtime repositories whose release reaches the host as a git bundle kept by the API (FA5):
  * hosts have no GitHub credential. Without a package (older API) the update falls back to origin.
  */
-const RUNTIME_PACKAGE_PRODUCTS = new Set(["mnscloud-dns"]);
+const RUNTIME_PACKAGE_PRODUCTS = new Set(["mnscloud-dns", "mnscloud-isp-edge"]);
 const RUNTIME_PACKAGE_MAX_BYTES = 100 * 1024 * 1024;
 
 /**

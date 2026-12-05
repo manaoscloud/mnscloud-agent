@@ -54,7 +54,7 @@ USER_MASKED_LOGS = {'freeradius'}
 BRACKETED = re.compile(r'\[[^\]]{0,256}\]')
 # Root-controlled module checkouts reported by versions in addition to FILES.
 CHECKOUTS = ('asterisk', 'freeswitch', 'kamailio-softswitch', 'opensips-sbc', 'media', 'turn',
-             'kamailio-webrtc', 'webapps', 'agent')
+             'kamailio-webrtc', 'webapps', 'agent', 'isp-edge')
 LOG_TEXT_LINES = 120
 DB_RELEASES = Path('/opt/mnscloud/mnscloud-db-releases')
 DB_RELEASE = re.compile(r'v(\d+\.\d+\.\d+)-[a-f0-9]{64}')
@@ -667,7 +667,7 @@ AGENT_INSTALL = Path('/opt/mnscloud/agent')
 # Runtime products whose checkout the Agent reports as installed (main.ts collectRuntimeVersions).
 RUNTIME_CHECKOUTS = ('api', 'app', 'nginx', 'rabbitmq', 'workers', 'authentication', 'logs', 'dns', 'freeswitch',
                      'asterisk', 'opensips-sbc', 'kamailio-softswitch', 'kamailio-webrtc', 'turn', 'media',
-                     'webapps', 'openvault', 'access-gateway')
+                     'webapps', 'openvault', 'access-gateway', 'isp-edge')
 
 
 def safe_scalar(value):
