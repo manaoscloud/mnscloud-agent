@@ -667,7 +667,7 @@ AGENT_INSTALL = Path('/opt/mnscloud/agent')
 # Runtime products whose checkout the Agent reports as installed (main.ts collectRuntimeVersions).
 RUNTIME_CHECKOUTS = ('api', 'app', 'nginx', 'rabbitmq', 'workers', 'authentication', 'logs', 'dns', 'freeswitch',
                      'asterisk', 'opensips-sbc', 'kamailio-softswitch', 'kamailio-webrtc', 'turn', 'media',
-                     'webapps', 'openvault', 'access-gateway')
+                     'webapps', 'openvault', 'access-gateway', 'isp-edge')
 
 
 def safe_scalar(value):

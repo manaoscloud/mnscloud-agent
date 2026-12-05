@@ -1,7 +1,11 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { ispEdgeEnabled } from "../main.ts";
 
-Deno.test("network.access.provision.v1 needs executable updater and ISP_EDGE_ENABLED=1", async () => {
+Deno.test({
+  name: "network.access.provision.v1 needs executable updater and ISP_EDGE_ENABLED=1",
+  // The capability is Linux-only (executable bit; the Windows Agent never declares it).
+  ignore: Deno.build.os === "windows",
+}, async () => {
   const dir = await Deno.makeTempDir();
   try {
     const script = `${dir}/update-isp-edge.sh`;
