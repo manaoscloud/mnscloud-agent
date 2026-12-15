@@ -22,7 +22,7 @@ try {
   Wait-Until { (Test-Path $mockOut) -and (Get-Content $mockOut -Raw) -match 'http://127\.0\.0\.1:\d+' } 30
   $ApiBase = if ($ApiBase) { $ApiBase } else { ([regex]::Match((Get-Content $mockOut -Raw), 'http://127\.0\.0\.1:\d+')).Value }
   $msiLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-install.log'
-  $installArgs = @('/i', $MsiPath, '/qn', '/norestart', '/l*v', $msiLog, "APIBASE=$ApiBase", 'ENROLLMENTTOKEN=test-value', 'INSTALLLABEL=ci-windows')
+  $installArgs = @('/i', $MsiPath, '/qn', '/norestart', '/l*v', $msiLog, "APIBASE=$ApiBase", 'ENROLLMENTTOKEN=test-value', 'INSTALLLABEL="ci windows label"')
   $install = Start-Process msiexec.exe -ArgumentList $installArgs -Wait -NoNewWindow -PassThru
   Assert-True ($install.ExitCode -eq 0) "msiexec install failed with $($install.ExitCode)."
   Wait-Until { (Get-Service MNSCloudAgent).Status -eq 'Running' -and (Get-Service MNSCloudAgentHelper).Status -eq 'Running' } 60
@@ -40,6 +40,7 @@ try {
   Assert-True ($null -ne $heartbeats[-1].body.hostMetrics) 'Heartbeat host metrics are missing.'
   $token = 'C:\ProgramData\MNSCloud\Agent\agent.token'
   Assert-True (Test-Path $token) 'Agent token was not created.'
+  Assert-True ((Get-ItemProperty 'HKLM:\SOFTWARE\MNSCloud\Agent\Install').InstallLabel -eq 'ci windows label') 'Install label with spaces was not preserved.'
   $acl = Get-Acl $token
   Assert-True (-not ($acl.Access | Where-Object { $_.IdentityReference -match 'BUILTIN\\Users' })) 'Agent token is readable by Users.'
   $policy = 'HKLM:\SOFTWARE\MNSCloud\Agent\Policy'
@@ -56,6 +57,10 @@ try {
   Assert-True (-not ($stagedAcl.Access | Where-Object { $_.IdentityReference -match 'MNSCloudAgent' })) 'Service account can write staged updates.'
   # The helper only accepts the installed service identity and the installed agent image. Verify
   # the pipe exists; the service-side identity/path rejection is covered by the native tests.
+  Wait-Until { Test-Path '\\.\pipe\mnscloud-agent-helper' } 30
+  $restart = Measure-Command { Restart-Service MNSCloudAgentHelper -Force }
+  Assert-True ($restart.TotalSeconds -lt 30) 'Helper service did not stop promptly.'
+  Assert-True ((Get-Service MNSCloudAgentHelper).Status -eq 'Running') 'Helper service did not restart.'
   Wait-Until { Test-Path '\\.\pipe\mnscloud-agent-helper' } 30
   # Full update/rollback requires the native test-only health_timeout_seconds setting and an
   # authorized helper client. Those are intentionally not emulated by this PowerShell harness.

@@ -970,6 +970,13 @@ function requireWindowsApiBase(value: string) {
   return value;
 }
 
+/** The control plane stores build dates as `YYYY-MM-DDTHH:MM:SSZ`; drop fractional seconds. */
+export function normalizeBuildDate(value: string) {
+  if (!value) return "";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 async function loadBuildMetadata(cwd = Deno.cwd()) {
   const executableDir = (() => {
     const executable = Deno.execPath();
@@ -998,7 +1005,9 @@ async function loadBuildMetadata(cwd = Deno.cwd()) {
     : versionFile?.trim() || "0.0.0";
   const explicitBuildRef = typeof build["buildRef"] === "string" ? build["buildRef"].trim() : "";
   const buildRef = explicitBuildRef || await gitBuildRef(cwd);
-  const buildDate = typeof build["buildDate"] === "string" ? build["buildDate"].trim() : "";
+  const buildDate = normalizeBuildDate(
+    typeof build["buildDate"] === "string" ? build["buildDate"].trim() : "",
+  );
   const updateChannel = typeof build["updateChannel"] === "string" && build["updateChannel"].trim()
     ? build["updateChannel"].trim()
     : "stable";
