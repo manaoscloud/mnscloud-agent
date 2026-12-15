@@ -124,14 +124,10 @@ fn helper_call() -> Result<(), String> {
             Ok(handle) => break handle,
             Err(error) => {
                 let code = error.code();
-                if code != ERROR_FILE_NOT_FOUND.to_hresult()
-                    && code != ERROR_PIPE_BUSY.to_hresult()
+                if code != ERROR_FILE_NOT_FOUND.to_hresult() && code != ERROR_PIPE_BUSY.to_hresult()
                 {
                     let win32_code = code.0 as u32 & 0xffff;
-                    return Err(format!(
-                        "helper pipe open failed: os error {}",
-                        win32_code
-                    ));
+                    return Err(format!("helper pipe open failed: os error {}", win32_code));
                 }
             }
         }
