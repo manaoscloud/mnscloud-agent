@@ -885,9 +885,11 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     let Some(object) = params.as_object() else {
         return fail("params must be object");
     };
-    if object.len() != 3 || !object.keys().all(|key| {
-        matches!(key.as_str(), "msiPath" | "sha256" | "version")
-    }) {
+    if object.len() != 3
+        || !object
+            .keys()
+            .all(|key| matches!(key.as_str(), "msiPath" | "sha256" | "version"))
+    {
         return fail("unexpected update parameter");
     }
     let (Some(path), Some(hash), Some(version)) = (
