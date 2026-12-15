@@ -1,5 +1,10 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { JOB_LONG_POLL_MAX_SECONDS, jobLongPollSeconds, runLane } from "./scheduler.ts";
+import {
+  JOB_LONG_POLL_MAX_SECONDS,
+  jobLeaseRequestTimeoutMs,
+  jobLongPollSeconds,
+  runLane,
+} from "./scheduler.ts";
 
 Deno.test("job long-poll window is bounded by the API maximum and the request timeout", () => {
   assertEquals(jobLongPollSeconds(20, 30_000), 20);
@@ -8,6 +13,13 @@ Deno.test("job long-poll window is bounded by the API maximum and the request ti
   assertEquals(jobLongPollSeconds(20, 5_000), 0);
   assertEquals(jobLongPollSeconds(0, 30_000), 0);
   assertEquals(jobLongPollSeconds(Number.NaN, 30_000), 0);
+});
+
+Deno.test("lease request timeout leaves at least 25 seconds after the long-poll window", () => {
+  assertEquals(jobLeaseRequestTimeoutMs(30_000, 20), 45_000);
+  assertEquals(jobLeaseRequestTimeoutMs(30_000, 5), 30_000);
+  assertEquals(jobLeaseRequestTimeoutMs(15_000, 5), 30_000);
+  assertEquals(jobLeaseRequestTimeoutMs(30_000, 0), 30_000);
 });
 
 Deno.test("a lane reads its interval after each run, so a long-poll lane re-leases at once", async () => {

@@ -36,6 +36,19 @@ export async function runLane(
 export const JOB_LONG_POLL_MAX_SECONDS = 20;
 
 /**
+ * Lease requests need enough time for the long-poll window plus network/API response time.
+ * This timeout is applied only to the job lease request; other API requests keep their configured
+ * timeout.
+ */
+export function jobLeaseRequestTimeoutMs(
+  requestTimeoutMs: number,
+  waitSeconds: number,
+): number {
+  if (!Number.isFinite(waitSeconds) || waitSeconds <= 0) return requestTimeoutMs;
+  return Math.max(requestTimeoutMs, Math.floor(waitSeconds) * 1000 + 25_000);
+}
+
+/**
  * Job lease long-poll window: the configured `job_wait_seconds` (0 disables), capped by the API
  * maximum and kept 10 s under the request timeout so the lease itself still fits in the request.
  */
