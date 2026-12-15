@@ -50,8 +50,9 @@ from a CREATE_NEW file in the SYSTEM/Administrators-only `staged` directory and 
 only a plain destination file. The transition and signature decisions are pure and unit-tested.
 
 The helper does not provide a legacy PowerShell transport: when its named pipe is unavailable,
-Windows jobs fail with `Windows helper service is not available`. CrowdSec likewise requires an
-existing Chocolatey installation; it does not download or execute a remote Chocolatey bootstrap.
+Windows jobs fail with `Windows helper service is not available`. CrowdSec installation is not a
+helper operation: a Windows administrator must install it and its firewall remediation component;
+the Agent only manages an existing installation.
 
 The service writes operational events to the `MNSCloudAgent` Windows Event Log source and rotates
 `C:\ProgramData\MNSCloud\Agent\logs\svc.log` at five 5 MiB files. No tenant authorization, secrets,

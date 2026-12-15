@@ -37,12 +37,6 @@
       "params": { "action": { "type": "string", "enum": ["full_scan"] } }
     },
     {
-      "id": "crowdsec-install",
-      "file": "crowdsec-install.ps1",
-      "sha256": "e436f4e9c8d980e9edd2497aa2f7b07189b325a66aa97888943a70f589a5dfe1",
-      "params": {}
-    },
-    {
       "id": "crowdsec-collection-install",
       "file": "crowdsec-collection-install.ps1",
       "sha256": "fcae9f1c22ad55cc6d0b491e713166bf84ef2230283469284acd0ee19c861242",

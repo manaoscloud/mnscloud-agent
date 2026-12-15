@@ -191,6 +191,37 @@ pub struct UpdateState {
     pub rollback: bool,
     #[serde(default, rename = "rollbackAttempts")]
     pub rollback_attempts: u8,
+    #[serde(default, rename = "previousSha256")]
+    pub previous_sha256: Option<String>,
+}
+
+pub fn staged_dacl_needs_fix(sddl: &str) -> bool {
+    let Some(dacl) = sddl.strip_prefix("D:") else {
+        return true;
+    };
+    let flags_end = dacl.find('(').unwrap_or(dacl.len());
+    if !dacl[..flags_end].contains('P') {
+        return true;
+    }
+    let mut rest = &dacl[flags_end..];
+    let mut ace_count = 0;
+    while !rest.is_empty() {
+        let Some(end) = rest.find(')') else {
+            return true;
+        };
+        let ace = &rest[1..end];
+        let fields: Vec<_> = ace.split(';').collect();
+        if fields.len() < 6 {
+            return true;
+        }
+        let sid = fields[5];
+        if !sid.eq_ignore_ascii_case("SY") && !sid.eq_ignore_ascii_case("BA") {
+            return true;
+        }
+        ace_count += 1;
+        rest = &rest[end + 1..];
+    }
+    ace_count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,6 +413,7 @@ mod tests {
             started_at: "100".into(),
             rollback: false,
             rollback_attempts: 0,
+            previous_sha256: None,
         };
         assert_eq!(
             update_action(&state, Some("1"), true, Duration::ZERO),
@@ -440,6 +472,22 @@ mod tests {
             Some("CN=MNSCloud")
         ));
         assert!(accepts_signature(&valid, false, None));
+    }
+
+    #[test]
+    fn staged_dacl_policy_is_strict() {
+        assert!(!staged_dacl_needs_fix("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        assert!(staged_dacl_needs_fix("D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        assert!(staged_dacl_needs_fix("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;WD)"));
+    }
+
+    #[test]
+    fn old_update_state_defaults_previous_hash() {
+        let state: UpdateState = serde_json::from_str(
+            r#"{"pending":true,"version":"1.2.3","startedAt":"100","rollback":false}"#,
+        )
+        .unwrap();
+        assert_eq!(state.previous_sha256, None);
     }
 
     #[test]

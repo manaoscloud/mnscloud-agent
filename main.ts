@@ -6522,9 +6522,15 @@ async function runPowerShellInstallStep(
       ? "crowdsec-services-start"
       : label === "Restart CrowdSec services"
       ? "crowdsec-services-restart"
-      : "crowdsec-install";
-    const params = collection ? { collection } : id === "crowdsec-install" ? {} : { confirm: true };
-    result = await runWindowsPrivileged(id, params, timeoutMs);
+      : null;
+    result = id
+      ? await runWindowsPrivileged(id, collection ? { collection } : { confirm: true }, timeoutMs)
+      : {
+        code: 1,
+        stdout: "",
+        stderr:
+          "On Windows, CrowdSec must be installed by an administrator; the agent manages an existing installation only",
+      };
   } else {
     result = await runPowerShell(script, timeoutMs);
   }

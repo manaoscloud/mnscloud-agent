@@ -1,1 +1,0 @@
-$ErrorActionPreference='Stop'; $choco=Join-Path $env:ProgramData 'chocolatey\bin\choco.exe'; if(-not (Test-Path -LiteralPath $choco -PathType Leaf)){throw 'Chocolatey is required at %ProgramData%\chocolatey\bin\choco.exe; install it before CrowdSec.'}; & $choco install crowdsec -y --no-progress; & $choco install crowdsec-windows-firewall-bouncer -y --no-progress

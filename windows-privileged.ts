@@ -7,7 +7,6 @@ export type WindowsPrivilegedId =
   | "defender-update"
   | "defender-quick-scan"
   | "defender-full-scan"
-  | "crowdsec-install"
   | "crowdsec-collection-install"
   | "crowdsec-firewall-enable"
   | "crowdsec-services-start"

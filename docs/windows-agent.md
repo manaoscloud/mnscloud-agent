@@ -32,9 +32,10 @@ commits, while a ten-minute timeout reinstalls `previous.msi` once. Keep the pre
 rollback, or reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`;
 `-KeepState` retains identity state.
 
-CrowdSec installation requires Chocolatey to already exist at
-`%ProgramData%\chocolatey\bin\choco.exe`; the LocalSystem helper never bootstraps Chocolatey from
-the internet. The signed Windows package build requires a signing certificate in CI and release
+CrowdSec must be installed by a Windows administrator, including Chocolatey and the CrowdSec
+Windows Firewall remediation component. The LocalSystem helper never installs packages or
+bootstraps Chocolatey from the internet; it manages an existing CrowdSec installation only. The
+signed Windows package build requires a signing certificate in CI and release
 automation skips Windows assets with a warning when the release certificate is not configured.
 
 Troubleshooting: check both service states, the `MNSCloudAgent` Event Viewer source, `health.json`,
