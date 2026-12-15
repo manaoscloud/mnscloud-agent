@@ -676,12 +676,10 @@ async function loadConfig(): Promise<AgentConfig> {
     : "/var/lib/mnscloud/files";
   return {
     os: AGENT_OS,
-    apiBase: getConfigValue(
-      parsed,
-      "agent",
-      "api_base",
-      "https://dev1.publichost.cloud",
-    ),
+    // Windows has no built-in control plane: the MSI must provide APIBASE (fail closed).
+    apiBase: IS_WINDOWS
+      ? requireWindowsApiBase(getConfigValue(parsed, "agent", "api_base", ""))
+      : getConfigValue(parsed, "agent", "api_base", "https://dev1.publichost.cloud"),
     name: getConfigValue(parsed, "agent", "name", "mnscloud-agent"),
     hostname: getConfigValue(parsed, "agent", "hostname", "mnscloud-agent"),
     version: build.version,
@@ -963,6 +961,13 @@ async function loadConfig(): Promise<AgentConfig> {
     ),
     commandTimeoutMs: getNumber(parsed, "commands", "timeout_ms", 15_000),
   };
+}
+
+function requireWindowsApiBase(value: string) {
+  if (!value.trim()) {
+    throw new Error("Windows Agent is not configured: reinstall the MSI with APIBASE.");
+  }
+  return value;
 }
 
 async function loadBuildMetadata(cwd = Deno.cwd()) {
