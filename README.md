@@ -184,7 +184,7 @@ sudo bash scripts/update-latest-agent.sh --print-command
 Windows update:
 
 ```powershell
-.\scripts\update-agent-windows.ps1 -Ref "<release-tag>"
+.\scripts\update-agent-windows.ps1 -Ref "<release-tag>" -SignerThumbprint "<thumbprint>"
 ```
 
 The update command downloads and verifies the explicit release MSI, preserves the existing Agent

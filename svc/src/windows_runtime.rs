@@ -1342,7 +1342,13 @@ fn update_monitor(stopped: &Mutex<bool>) {
                             if matches!(result, Ok(Some(0 | 3010))) {
                                 // The verified previous package becomes the known-good current.msi;
                                 // the failed candidate is discarded.
-                                let restored = fs::rename(&previous, staged.join("current.msi")).is_ok();
+                                let current = staged.join("current.msi");
+                                let _ = fs::remove_file(&current);
+                                let restored = fs::rename(&previous, &current).is_ok()
+                                    && state.previous_sha256.as_deref().is_some_and(|expected| {
+                                        hash_staged_file(&current)
+                                            .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                                    });
                                 let mut rolled_back = state;
                                 rolled_back.pending = false;
                                 rolled_back.rollback = true;
