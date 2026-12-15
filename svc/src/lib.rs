@@ -288,8 +288,7 @@ pub fn accepts_signature(
     if !require_signature {
         return true;
     }
-    result.status == "Valid"
-        && signer_subject.is_some_and(|subject| result.subject == subject)
+    result.status == "Valid" && signer_subject.is_some_and(|subject| result.subject == subject)
 }
 
 #[cfg(windows)]

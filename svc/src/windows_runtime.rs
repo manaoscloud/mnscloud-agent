@@ -6,17 +6,17 @@ use crate::{
     parse_request, valid_sha256, valid_version, validate_script, virtual_service_sid,
     AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT,
 };
+use sha2::Digest;
 use std::ffi::{c_void, OsStr};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::windows::io::FromRawHandle;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use sha2::Digest;
 use windows::core::PCWSTR;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
@@ -29,11 +29,11 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, MoveFileExW, ReadFile,
-    WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, GETFINALPATHNAMEBYHANDLE_FLAGS,
-    MOVEFILE_REPLACE_EXISTING, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    MoveFileExW, ReadFile, WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, MOVEFILE_REPLACE_EXISTING, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
@@ -275,9 +275,20 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
 fn signature_policy() -> (bool, Option<String>) {
     let key_name = wide(POLICY_KEY);
     let mut key = HKEY::default();
-    let result = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(key_name.as_ptr()), 0, KEY_READ, &mut key) };
+    let result = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(key_name.as_ptr()),
+            0,
+            KEY_READ,
+            &mut key,
+        )
+    };
     if result != ERROR_SUCCESS {
-        return (true, option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned));
+        return (
+            true,
+            option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned),
+        );
     }
     let require = read_registry_string(key, "RequireSignature")
         .ok()
@@ -889,7 +900,8 @@ fn ensure_staged_dir(path: &Path) -> bool {
     let name = wide(&path.to_string_lossy());
     let created = unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&attributes)).is_ok() };
     unsafe {
-        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
+        let _ =
+            windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
     }
     created || path.is_dir()
 }
@@ -939,7 +951,11 @@ fn handle_path_is_in_updates(handle: HANDLE) -> bool {
 }
 
 fn copy_candidate(mut source: std::fs::File, destination: &Path, expected_hash: &str) -> bool {
-    let Ok(mut output) = OpenOptions::new().write(true).create_new(true).open(destination) else {
+    let Ok(mut output) = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+    else {
         return false;
     };
     let mut hasher = sha2::Sha256::new();
@@ -989,10 +1005,11 @@ fn update_monitor(stopped: &Mutex<bool>) {
                 let health = fs::read_to_string(health_path)
                     .ok()
                     .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-                let health_ok = health.as_ref().and_then(|value| value["ok"].as_bool()).unwrap_or(false);
-                let health_version = health
+                let health_ok = health
                     .as_ref()
-                    .and_then(|value| value["version"].as_str());
+                    .and_then(|value| value["ok"].as_bool())
+                    .unwrap_or(false);
+                let health_version = health.as_ref().and_then(|value| value["version"].as_str());
                 let elapsed = crate::elapsed_since(&state.started_at, now_seconds())
                     .unwrap_or_else(|| Duration::from_secs(0));
                 match crate::update_action(&state, health_version, health_ok, elapsed) {
