@@ -41,7 +41,10 @@ if($pins -notcontains $signature.SignerCertificate.Thumbprint.ToUpperInvariant()
 if($SignerSubject -and $signature.SignerCertificate.Subject -ne $SignerSubject){ throw "Unexpected MSI signer: $($signature.SignerCertificate.Subject)" }
 $legacy=Get-CimInstance Win32_Service -Filter "Name='MNSCloudAgent'" -ErrorAction SilentlyContinue
 if ($legacy -and $legacy.PathName -match 'powershell\.exe') { Stop-Service MNSCloudAgent -Force -ErrorAction SilentlyContinue; sc.exe delete MNSCloudAgent | Out-Null; Remove-Item 'C:\Program Files\MNSCloud\Agent' -Recurse -Force -ErrorAction SilentlyContinue }
-$msiArgs=@('/i', $msi, '/qn', '/norestart', "APIBASE=$ApiBase", "INSTALLLABEL=$InstallLabel", "PROXY=$Proxy")
+# Start-Process joins arguments with spaces and does not quote them: every MSI property value is
+# quoted (embedded quotes doubled), otherwise a label with spaces makes msiexec stop on its usage dialog.
+function Format-MsiProperty([string]$Name,[string]$Value){ '{0}="{1}"' -f $Name, ($Value -replace '"','""') }
+$msiArgs=@('/i', ('"{0}"' -f $msi), '/qn', '/norestart', (Format-MsiProperty 'APIBASE' $ApiBase), (Format-MsiProperty 'INSTALLLABEL' $InstallLabel), (Format-MsiProperty 'PROXY' $Proxy))
 $process=Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru -NoNewWindow
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if($process.ExitCode -notin @(0,3010)){throw "MSI installation failed ($($process.ExitCode))."}

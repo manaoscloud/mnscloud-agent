@@ -107,6 +107,11 @@ fn service_main(helper: bool) {
     let handle = service_control_handler::register(name, move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             *signal.lock().expect("stop mutex") = true;
+            if helper {
+                // The helper blocks in ConnectNamedPipe: connect once (SYSTEM is allowed by the pipe
+                // DACL) so the loop wakes up and sees the stop flag.
+                thread::spawn(wake_helper_pipe);
+            }
             ServiceControlHandlerResult::NoError
         }
         _ => ServiceControlHandlerResult::NotImplemented,
@@ -535,6 +540,13 @@ fn monitor_child(child: &mut Child, stopped: &Mutex<bool>) -> bool {
     }
 }
 
+fn wake_helper_pipe() {
+    let _ = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(PIPE);
+}
+
 fn helper_loop(stopped: &Mutex<bool>) {
     let active = Arc::new(Mutex::new(0_u8));
     while !*stopped.lock().expect("stop mutex") {
@@ -551,6 +563,13 @@ fn helper_loop(stopped: &Mutex<bool>) {
                 let _ = CloseHandle(handle);
             }
             continue;
+        }
+        if *stopped.lock().expect("stop mutex") {
+            unsafe {
+                let _ = DisconnectNamedPipe(handle);
+                let _ = CloseHandle(handle);
+            }
+            break;
         }
         let mut count = active.lock().expect("active mutex");
         if *count >= 4 {
