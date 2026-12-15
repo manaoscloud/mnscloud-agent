@@ -57,8 +57,13 @@ try {
   throw
 } finally {
   $product = Get-CimInstance Win32_Product -Filter "Name='MNSCloud Agent'" -ErrorAction SilentlyContinue
-  if ($product) { Start-Process msiexec.exe -ArgumentList @('/x', $product.IdentifyingNumber, '/qn', '/norestart') -Wait -NoNewWindow }
+  $uninstallLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-uninstall.log'
+  if ($product) { Start-Process msiexec.exe -ArgumentList @('/x', $product.IdentifyingNumber, '/qn', '/norestart', '/l*v', $uninstallLog) -Wait -NoNewWindow }
   Wait-Until { -not (Get-Service MNSCloudAgent -ErrorAction SilentlyContinue) } 60
+  if (Test-Path 'C:\ProgramData\MNSCloud\Agent') {
+    Get-ChildItem 'C:\ProgramData\MNSCloud\Agent' -Recurse -Force | Select-Object -First 20 FullName | Out-String | Write-Host
+    if (Test-Path $uninstallLog) { Select-String -Path $uninstallLog -Pattern 'RemoveFolder|AGENTSTATEFOLDER' | Select-Object -First 30 | ForEach-Object { $_.Line } | Write-Host }
+  }
   Assert-True (-not (Test-Path 'C:\ProgramData\MNSCloud\Agent')) 'ProgramData remained after uninstall.'
   if ($mockProcess -and -not $mockProcess.HasExited) { Stop-Process -Id $mockProcess.Id -Force }
 }
