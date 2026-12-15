@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 1,
   "product": "mnscloud-agent",
   "repository": "manaoscloud/mnscloud-agent",
   "releasePolicy": {
@@ -21,26 +21,14 @@
       "minimumVersion": "1.0.0",
       "releasedAt": "2026-08-08T14:33:10Z",
       "autoUpdate": false,
-      "sourceSha": "4c391410fc98a8232b4fa3898702c960fa5e7d47",
-      "artifacts": {
-        "windows-x64": {
-          "file": "mnscloud-agent-1.0.66-windows-x64.msi",
-          "sha256": null
-        }
-      }
+      "sourceSha": "4c391410fc98a8232b4fa3898702c960fa5e7d47"
     },
     "candidate": {
       "version": "1.0.4",
       "ref": "v1.0.4",
       "minimumVersion": "1.0.0",
       "releasedAt": "2026-06-01T21:42:55.792Z",
-      "autoUpdate": false,
-      "artifacts": {
-        "windows-x64": {
-          "file": "mnscloud-agent-1.0.4-windows-x64.msi",
-          "sha256": null
-        }
-      }
+      "autoUpdate": false
     }
   }
 }
