@@ -916,7 +916,7 @@ fn process_request(handle: HANDLE) -> PipeResponse {
                 Err(message) => return error(message, 1),
             };
         }
-    }
+    };
     let request = match parse_request(frame) {
         Ok(request) => request,
         Err(message) => return error(message, 2),
