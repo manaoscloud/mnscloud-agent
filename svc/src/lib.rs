@@ -220,9 +220,10 @@ pub fn virtual_service_sid(service_name: &str) -> String {
         .flat_map(u16::to_le_bytes)
         .collect();
     let digest = Sha1::digest(utf16); // NOSONAR: Windows derives NT SERVICE SIDs with SHA-1 (not a security hash here)
-    let words = digest
-        .chunks_exact(4)
-        .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]).to_string());
+    let words = (0..digest.len() / 4).map(|i| {
+        let at = i * 4;
+        u32::from_le_bytes([digest[at], digest[at + 1], digest[at + 2], digest[at + 3]]).to_string()
+    });
     format!("S-1-5-80-{}", words.collect::<Vec<_>>().join("-"))
 }
 

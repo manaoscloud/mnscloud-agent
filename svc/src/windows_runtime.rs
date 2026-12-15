@@ -479,8 +479,7 @@ fn execute_script(
     } else {
         600
     };
-    let result = (|| -> std::io::Result<(bool, String, String)> {
-        Command::new("powershell.exe")
+    let result: std::io::Result<(bool, String, String)> = Command::new("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -493,8 +492,7 @@ fn execute_script(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .and_then(|mut child| collect_child(&mut child, timeout))
-    })();
+            .and_then(|mut child| collect_child(&mut child, timeout));
     match result {
         Ok((success, stdout, stderr)) => PipeResponse {
             v: 1,
