@@ -40,6 +40,9 @@ function Assert-Signature([string]$Path) {
   if ($env:SIGNER_SUBJECT -and $signature.SignerCertificate.Subject -ne $env:SIGNER_SUBJECT) {
     throw "Unexpected signer subject for ${Path}: $($signature.SignerCertificate.Subject)"
   }
+  if ($env:MNSCLOUD_SIGNER_THUMBPRINTS -and ($env:MNSCLOUD_SIGNER_THUMBPRINTS -split '[,; ]+' -notcontains $signature.SignerCertificate.Thumbprint)) {
+    throw "Unexpected signer thumbprint for ${Path}: $($signature.SignerCertificate.Thumbprint)"
+  }
 }
 
 Push-Location $Root
@@ -58,6 +61,15 @@ try {
       --include windows/ps --output $agentExe main.ts
   }
   if ($env:SIGNER_SUBJECT) { $env:MNSCLOUD_SIGNER_SUBJECT = $env:SIGNER_SUBJECT }
+  if ($Sign) {
+    # Pins the signing certificate itself (thumbprint) in the service host, plus any extra
+    # thumbprints listed for a planned certificate rotation.
+    $signingCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Pfx, $env:SIGN_PFX_PASSWORD)
+    $pins = @($signingCert.Thumbprint.ToUpperInvariant())
+    if ($env:SIGNER_THUMBPRINTS_EXTRA) { $pins += ($env:SIGNER_THUMBPRINTS_EXTRA -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() }) }
+    $env:MNSCLOUD_SIGNER_THUMBPRINTS = ($pins -join ',')
+    $signingCert.Dispose()
+  }
   Invoke-Native "cargo build" { cargo build --manifest-path svc\Cargo.toml --release --target x86_64-pc-windows-msvc }
   Copy-Item svc\target\x86_64-pc-windows-msvc\release\mnscloud-agent-svc.exe $svcExe -Force
   # Binaries are signed before packaging so the MSI carries signed executables.

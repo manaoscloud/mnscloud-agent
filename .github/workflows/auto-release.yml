@@ -188,6 +188,7 @@ jobs:
           SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
           SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
           SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
+          SIGNER_THUMBPRINTS_EXTRA: ${{ vars.WINDOWS_SIGNER_THUMBPRINTS_EXTRA }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:SIGNER_SUBJECT)) { throw 'WINDOWS_SIGNER_SUBJECT is required.' }
           if ((Get-Content VERSION -Raw).Trim() -ne $env:RELEASE_VERSION) { throw 'Tag VERSION does not match the promoted release.' }

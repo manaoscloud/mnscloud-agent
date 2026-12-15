@@ -315,15 +315,36 @@ pub struct AuthenticodeResult {
     pub thumbprint: String,
 }
 
-pub fn accepts_signature(
-    result: &AuthenticodeResult,
-    require_signature: bool,
-    signer_subject: Option<&str>,
-) -> bool {
-    if !require_signature {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignaturePolicy {
+    pub require: bool,
+    pub subject: Option<String>,
+    /// Pinned signer certificate thumbprints (SHA-1, hex). When not empty the signer must match one.
+    pub thumbprints: Vec<String>,
+}
+
+pub fn parse_thumbprints(value: &str) -> Vec<String> {
+    value
+        .split([',', ';', ' ', '\n'])
+        .map(|part| part.trim().to_ascii_uppercase())
+        .filter(|part| part.len() == 40 && part.chars().all(|c| c.is_ascii_hexdigit()))
+        .collect()
+}
+
+pub fn accepts_signature(result: &AuthenticodeResult, policy: &SignaturePolicy) -> bool {
+    if !policy.require {
         return true;
     }
-    result.status == "Valid" && signer_subject.is_some_and(|subject| result.subject == subject)
+    let subject_ok = policy
+        .subject
+        .as_deref()
+        .is_some_and(|subject| result.subject == subject);
+    let thumbprint_ok = policy.thumbprints.is_empty()
+        || policy
+            .thumbprints
+            .iter()
+            .any(|pin| pin.eq_ignore_ascii_case(result.thumbprint.trim()));
+    result.status == "Valid" && subject_ok && thumbprint_ok
 }
 
 #[cfg(windows)]
@@ -458,23 +479,34 @@ mod tests {
 
     #[test]
     fn signature_decision_is_strict() {
+        let pin = "A".repeat(40);
         let valid = AuthenticodeResult {
             status: "Valid".into(),
             subject: "CN=MNSCloud".into(),
-            thumbprint: "abc".into(),
+            thumbprint: pin.to_ascii_lowercase(),
         };
-        assert!(accepts_signature(&valid, true, Some("CN=MNSCloud")));
-        assert!(!accepts_signature(&valid, true, Some("CN=Other")));
-        assert!(!accepts_signature(&valid, true, None));
+        let policy = |subject: Option<&str>, thumbprints: Vec<String>| SignaturePolicy {
+            require: true,
+            subject: subject.map(str::to_owned),
+            thumbprints,
+        };
+        assert!(accepts_signature(&valid, &policy(Some("CN=MNSCloud"), vec![])));
+        assert!(accepts_signature(&valid, &policy(Some("CN=MNSCloud"), vec![pin.clone()])));
+        assert!(!accepts_signature(&valid, &policy(Some("CN=MNSCloud"), vec!["B".repeat(40)])));
+        assert!(!accepts_signature(&valid, &policy(Some("CN=Other"), vec![])));
+        assert!(!accepts_signature(&valid, &policy(None, vec![])));
         assert!(!accepts_signature(
             &AuthenticodeResult {
                 status: "NotSigned".into(),
                 ..valid.clone()
             },
-            true,
-            Some("CN=MNSCloud")
+            &policy(Some("CN=MNSCloud"), vec![])
         ));
-        assert!(accepts_signature(&valid, false, None));
+        assert!(accepts_signature(&valid, &SignaturePolicy::default()));
+        assert_eq!(
+            parse_thumbprints(&format!("{}, bad; {}", "a".repeat(40), "b".repeat(40))),
+            vec!["A".repeat(40), "B".repeat(40)]
+        );
     }
 
     #[test]

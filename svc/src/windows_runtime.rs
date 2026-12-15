@@ -273,7 +273,10 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
     String::from_utf16(&values).map(Some).map_err(|_| ())
 }
 
-fn signature_policy() -> (bool, Option<String>) {
+fn signature_policy() -> crate::SignaturePolicy {
+    let compiled_subject = option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned);
+    let compiled_thumbprints =
+        crate::parse_thumbprints(option_env!("MNSCLOUD_SIGNER_THUMBPRINTS").unwrap_or(""));
     let key_name = wide(POLICY_KEY);
     let mut key = HKEY::default();
     let result = unsafe {
@@ -286,10 +289,11 @@ fn signature_policy() -> (bool, Option<String>) {
         )
     };
     if result != ERROR_SUCCESS {
-        return (
-            true,
-            option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned),
-        );
+        return crate::SignaturePolicy {
+            require: true,
+            subject: compiled_subject,
+            thumbprints: compiled_thumbprints,
+        };
     }
     let require = read_registry_string(key, "RequireSignature")
         .ok()
@@ -300,13 +304,23 @@ fn signature_policy() -> (bool, Option<String>) {
         .ok()
         .flatten()
         .filter(|value| !value.trim().is_empty());
+    let registry_thumbprints = read_registry_string(key, "SignerThumbprints")
+        .ok()
+        .flatten()
+        .map(|value| crate::parse_thumbprints(&value))
+        .unwrap_or_default();
     unsafe {
         let _ = RegCloseKey(key);
     }
-    (
+    crate::SignaturePolicy {
         require,
-        registry_subject.or_else(|| option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned)),
-    )
+        subject: registry_subject.or(compiled_subject),
+        thumbprints: if registry_thumbprints.is_empty() {
+            compiled_thumbprints
+        } else {
+            registry_thumbprints
+        },
+    }
 }
 
 fn write_install_json(values: &InstallValues) -> bool {
@@ -898,8 +912,8 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     if !write_update_state(&staged, &state) {
         return fail("cannot write update state");
     }
-    let (require_signature, signer_subject) = signature_policy();
-    if !verify_authenticode(&destination, require_signature, signer_subject.as_deref()) {
+    let policy = signature_policy();
+    if !verify_authenticode(&destination, &policy) {
         return fail("MSI signature verification failed");
     }
     let launched = Command::new("msiexec.exe")
@@ -1271,15 +1285,11 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 "update failed its health check and no verified rollback is possible; manual reinstall required",
                             );
                         } else {
-                        let (require_signature, signer_subject) = signature_policy();
+                        let policy = signature_policy();
                         let verified = state.previous_sha256.as_deref().is_some_and(|expected| {
                             hash_staged_file(&previous)
                                 .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-                                && verify_authenticode(
-                                    &previous,
-                                    require_signature,
-                                    signer_subject.as_deref(),
-                                )
+                                && verify_authenticode(&previous, &policy)
                         });
                         if verified {
                             let result = Command::new("msiexec.exe")
@@ -1409,7 +1419,7 @@ fn rotate_log(path: &Path, limit: u64, count: usize) {
     }
 }
 
-fn verify_authenticode(path: &Path, require_signature: bool, signer_subject: Option<&str>) -> bool {
+fn verify_authenticode(path: &Path, policy: &crate::SignaturePolicy) -> bool {
     let script = r#"$s=Get-AuthenticodeSignature -LiteralPath $env:MNSCLOUD_STAGED_MSI; [ordered]@{status=[string]$s.Status;subject=[string]$s.SignerCertificate.Subject;thumbprint=[string]$s.SignerCertificate.Thumbprint}|ConvertTo-Json -Compress"#;
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -1419,5 +1429,5 @@ fn verify_authenticode(path: &Path, require_signature: bool, signer_subject: Opt
     let Ok(result) = serde_json::from_slice::<AuthenticodeResult>(&output.stdout) else {
         return false;
     };
-    accepts_signature(&result, require_signature, signer_subject)
+    accepts_signature(&result, policy)
 }

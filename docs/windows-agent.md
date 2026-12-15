@@ -47,3 +47,12 @@ plane. An update that fails its health check is rolled back only to a staged, ha
 signature-verified previous MSI; when none exists (the first update after a manual install) or three
 rollback attempts fail, the update is marked `failed` in `update.json` and the server needs a manual
 reinstall.
+
+The service host pins the signing certificate: release builds compile the thumbprint of the signing
+certificate into `mnscloud-agent-svc.exe` (`MNSCLOUD_SIGNER_THUMBPRINTS`), and an MSI update must be
+Authenticode `Valid`, match the signer subject and match a pinned thumbprint. For a certificate
+rotation, list the new thumbprint in the repository variable `WINDOWS_SIGNER_THUMBPRINTS_EXTRA` one
+release before switching certificates; administrators can override the pins with the
+`SignerThumbprints` value of `HKLM\SOFTWARE\MNSCloud\Agent\Policy`. The bootstrap script downloads
+into a fresh directory under `%ProgramData%\MNSCloud` that only SYSTEM and Administrators can reach,
+and verifies the MSI signature before running `msiexec` (`-SignerSubject` pins the subject).
