@@ -50,7 +50,9 @@ jobs:
           Export-PfxCertificate -Cert $cert -FilePath (Join-Path $env:RUNNER_TEMP 'ci-signing.pfx') -Password $password | Out-Null
           Import-PfxCertificate -FilePath (Join-Path $env:RUNNER_TEMP 'ci-signing.pfx') -CertStoreLocation Cert:\LocalMachine\Root -Password $password | Out-Null
           Import-PfxCertificate -FilePath (Join-Path $env:RUNNER_TEMP 'ci-signing.pfx') -CertStoreLocation Cert:\LocalMachine\TrustedPublisher -Password $password | Out-Null
-          "SIGN_PFX_BASE64=$([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:RUNNER_TEMP 'ci-signing.pfx'))))" >> $env:GITHUB_ENV
+          $pfxBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:RUNNER_TEMP 'ci-signing.pfx')))
+          Write-Output "::add-mask::$pfxBase64"
+          "SIGN_PFX_BASE64=$pfxBase64" >> $env:GITHUB_ENV
           'SIGN_PFX_PASSWORD=ci-only-password' >> $env:GITHUB_ENV
       - name: Build signed MSI
         shell: pwsh
