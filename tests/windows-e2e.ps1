@@ -7,9 +7,27 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 function Assert-True([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+function Write-E2EDiagnostics {
+  Write-Host '::group::Windows E2E diagnostics'
+  if (Test-Path $mockErr) {
+    Write-Host '--- mock server stderr (last 40 lines) ---'
+    Get-Content $mockErr -Tail 40
+  } else {
+    Write-Host 'Mock server stderr is not available.'
+  }
+  $agentLog = 'C:\ProgramData\MNSCloud\Agent\logs\agent.log'
+  if (Test-Path $agentLog) {
+    Write-Host '--- agent.log (last 40 lines) ---'
+    Get-Content $agentLog -Tail 40
+  } else {
+    Write-Host 'agent.log is not available.'
+  }
+  Write-Host '::endgroup::'
+}
 function Wait-Until([scriptblock]$Condition, [int]$Seconds = 60) {
   $until = (Get-Date).AddSeconds($Seconds)
   do { if (& $Condition) { return }; Start-Sleep -Seconds 2 } while ((Get-Date) -lt $until)
+  Write-E2EDiagnostics
   throw "Timed out after $Seconds seconds."
 }
 $baseVersion = ((Get-Item $UpdateMsiPath).BaseName -replace '^mnscloud-agent-', '') -replace '-windows-x64$',''
@@ -28,7 +46,7 @@ const digest = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.d
 const goodHash = await digest(goodBytes); const badHash = await digest(badBytes); const requests: unknown[] = [];
 let goodComplete = false; let badLeased = false; let badFailed = false;
 async function record(request: Request, body: unknown) { requests.push({ at: new Date().toISOString(), method: request.method, path: new URL(request.url).pathname, body }); await Deno.writeTextFile(logPath, JSON.stringify(requests, null, 2)); }
-const server = Deno.serve({ port: 0 }, async (request) => {
+const server = Deno.serve({ hostname: "127.0.0.1", port: 0 }, async (request) => {
   const url = new URL(request.url); let body: unknown = null;
   if (request.method !== "GET") { const text = await request.text(); try { body = text ? JSON.parse(text) : null; } catch { body = text; } }
   await record(request, body);
@@ -51,7 +69,14 @@ console.log(`http://127.0.0.1:${server.addr.port}`); await server.finished;
 '@ | Set-Content -LiteralPath $mock -Encoding utf8
 $env:MNSCLOUD_E2E_LOG = $LogPath; $env:MNSCLOUD_E2E_GOOD_MSI = $UpdateMsiPath; $env:MNSCLOUD_E2E_BAD_MSI = $TamperedMsiPath
 $env:MNSCLOUD_E2E_GOOD_REF = $targetRef; $env:MNSCLOUD_E2E_BAD_REF = $tamperedRef
-$mockProcess = Start-Process deno -ArgumentList @('run', '--allow-net', '--allow-read', '--allow-write', $mock) -RedirectStandardOutput $mockOut -RedirectStandardError $mockErr -PassThru
+$mockProcess = Start-Process deno -ArgumentList @(
+  'run',
+  '--allow-net=127.0.0.1',
+  "--allow-read=$mock,$UpdateMsiPath,$TamperedMsiPath",
+  "--allow-write=$LogPath",
+  '--allow-env=MNSCLOUD_E2E_LOG,MNSCLOUD_E2E_GOOD_MSI,MNSCLOUD_E2E_BAD_MSI,MNSCLOUD_E2E_GOOD_REF,MNSCLOUD_E2E_BAD_REF',
+  $mock
+) -RedirectStandardOutput $mockOut -RedirectStandardError $mockErr -PassThru
 $msiLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-install.log'
 try {
   Wait-Until { (Test-Path $mockOut) -and (Get-Content $mockOut -Raw) -match 'http://127\.0\.0\.1:\d+' } 30
