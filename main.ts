@@ -173,7 +173,7 @@ import {
   parseMaterial,
   udpTransport,
 } from "./network-device.ts";
-import { runWindowsPrivileged } from "./windows-privileged.ts";
+import { runWindowsPrivileged, runWindowsUpdateApply } from "./windows-privileged.ts";
 import { enrollWindowsAgent } from "./windows-enroll.ts";
 import { downloadWindowsUpdate } from "./windows-update.ts";
 import {
@@ -5110,8 +5110,8 @@ async function scheduleWindowsAgentUpdate(
 ) {
   const updatesDir = `${PROGRAM_DATA}\\MNSCloud\\Agent\\updates`;
   await downloadWindowsUpdate(targetRef, updatesDir, {
-    privileged: (id: string, params: Record<string, unknown>, timeout: number) =>
-      runWindowsPrivileged(id as never, params as never, timeout),
+    privileged: (_id: string, params: Record<string, unknown>, timeout: number) =>
+      runWindowsUpdateApply(params, timeout),
   });
   return { code: 0, stdout: "Windows MSI update handed to helper.", stderr: "" };
 }

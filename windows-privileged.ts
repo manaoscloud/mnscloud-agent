@@ -195,3 +195,47 @@ export async function runWindowsPrivileged(
   }
   throw new Error("Windows helper service is not available");
 }
+
+export function validateWindowsUpdateApply(params: unknown): {
+  msiPath: string;
+  sha256: string;
+  version: string;
+} {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("Invalid parameters for agent.update.apply");
+  }
+  const value = params as Record<string, unknown>;
+  const keys = Object.keys(value).sort().join(",");
+  if (keys !== "msiPath,sha256,version") {
+    throw new Error("Unexpected parameters for agent.update.apply");
+  }
+  const { msiPath, sha256, version } = value;
+  if (
+    typeof msiPath !== "string" || !/^[A-Za-z]:\\[^\0]{1,500}\.msi$/i.test(msiPath) ||
+    msiPath.includes("..")
+  ) {
+    throw new Error("Invalid MSI path for agent.update.apply");
+  }
+  if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(sha256)) {
+    throw new Error("Invalid SHA-256 for agent.update.apply");
+  }
+  if (typeof version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(version)) {
+    throw new Error("Invalid version for agent.update.apply");
+  }
+  return { msiPath, sha256, version };
+}
+
+export async function runWindowsUpdateApply(params: Record<string, unknown>, timeoutMs: number) {
+  const validated = validateWindowsUpdateApply(params);
+  const pipe = await openPipe();
+  if (!pipe) throw new Error("Windows helper service is not available");
+  try {
+    const result = await runPipe("agent.update.apply", validated, timeoutMs, pipe);
+    if (result.code !== 0) {
+      throw new Error(`Windows helper refused the update: ${result.stderr || result.stdout}`);
+    }
+    return result;
+  } finally {
+    pipe.close?.();
+  }
+}

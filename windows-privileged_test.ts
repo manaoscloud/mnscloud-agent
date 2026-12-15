@@ -130,3 +130,29 @@ Deno.test("main Windows privileged call sites use manifest-compatible parameter 
     validateWindowsPrivilegedRequest(id, params);
   }
 });
+
+Deno.test("agent.update.apply has its own validated request path", async () => {
+  const { validateWindowsUpdateApply } = await import("./windows-privileged.ts");
+  const ok = {
+    msiPath: "C:\\ProgramData\\MNSCloud\\Agent\\updates\\mnscloud-agent-1.2.3-windows-x64.msi",
+    sha256: "a".repeat(64),
+    version: "1.2.3",
+  };
+  validateWindowsUpdateApply(ok);
+  for (
+    const bad of [
+      { ...ok, sha256: "zz" },
+      { ...ok, msiPath: "\\\\server\\share\\x.msi" },
+      { ...ok, msiPath: "C:\\a\\..\\x.msi" },
+      { ...ok, extra: true },
+    ]
+  ) {
+    let threw = false;
+    try {
+      validateWindowsUpdateApply(bad);
+    } catch {
+      threw = true;
+    }
+    if (!threw) throw new Error(`accepted ${JSON.stringify(bad)}`);
+  }
+});
