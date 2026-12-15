@@ -1,4 +1,4 @@
-param([string]$ApiBase=$env:MNSCLOUD_API_BASE,[SecureString]$EnrollmentToken=$env:MNSCLOUD_AGENT_ENROLLMENT_TOKEN,[string]$InstallLabel=$env:MNSCLOUD_AGENT_INSTALL_LABEL,[string]$Proxy=$env:HTTPS_PROXY,[string]$Version="latest")
+param([string]$ApiBase=$env:MNSCLOUD_API_BASE,[SecureString]$EnrollmentToken,[string]$InstallLabel=$env:MNSCLOUD_AGENT_INSTALL_LABEL,[string]$Proxy=$env:HTTPS_PROXY,[string]$Version="latest")
 $ErrorActionPreference="Stop"
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) { throw "Run from an elevated PowerShell session." }
 $root="https://github.com/manaoscloud/mnscloud-agent/releases/download"; $tmp=Join-Path $env:TEMP "mnscloud-agent-install"; New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -10,9 +10,10 @@ $expected=((Get-Content $sums | Where-Object { $_ -match "mnscloud-agent-$ver-wi
 if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne $expected.ToUpperInvariant()) { throw "MSI checksum mismatch." }
 $legacy=Get-CimInstance Win32_Service -Filter "Name='MNSCloudAgent'" -ErrorAction SilentlyContinue
 if ($legacy -and $legacy.PathName -match 'powershell\.exe') { Stop-Service MNSCloudAgent -Force -ErrorAction SilentlyContinue; sc.exe delete MNSCloudAgent | Out-Null; Remove-Item 'C:\Program Files\MNSCloud\Agent' -Recurse -Force -ErrorAction SilentlyContinue }
-$args=@('/i', $msi, '/qn', '/norestart', "APIBASE=$ApiBase", "INSTALLLABEL=$InstallLabel", "PROXY=$Proxy")
-$process=Start-Process msiexec.exe -ArgumentList $args -Wait -PassThru -NoNewWindow -Verb RunAs
+$msiArgs=@('/i', $msi, '/qn', '/norestart', "APIBASE=$ApiBase", "INSTALLLABEL=$InstallLabel", "PROXY=$Proxy")
+$process=Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru -NoNewWindow
 if($process.ExitCode -notin @(0,3010)){throw "MSI installation failed ($($process.ExitCode))."}
+if(-not $EnrollmentToken -and $env:MNSCLOUD_AGENT_ENROLLMENT_TOKEN){ $EnrollmentToken=ConvertTo-SecureString $env:MNSCLOUD_AGENT_ENROLLMENT_TOKEN -AsPlainText -Force; Remove-Item Env:MNSCLOUD_AGENT_ENROLLMENT_TOKEN }
 if($EnrollmentToken -and $EnrollmentToken.Length -gt 0){
   $bstr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($EnrollmentToken)
   try { $token=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr); Set-ItemProperty -Path 'HKLM:\SOFTWARE\MNSCloud\Agent\Install' -Name EnrollmentToken -Value $token -Type String }
