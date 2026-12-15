@@ -38,7 +38,12 @@ export async function downloadWindowsUpdate(
   const match = /^v(\d+\.\d+\.\d+)$/.exec(targetRef);
   if (!match) throw new Error("Windows updates require a semantic release tag.");
   const version = match[1];
-  const base = `https://github.com/manaoscloud/mnscloud-agent/releases/download/${targetRef}`;
+  // CI sets this only for the Windows lifecycle test. Production never sets the test-mode
+  // switch, so release updates remain pinned to the GitHub release endpoint.
+  const testBase = Deno.env.get("MNSCLOUD_WINDOWS_UPDATE_TEST_BASE_URL");
+  const base = Deno.env.get("MNSCLOUD_WINDOWS_UPDATE_TEST_MODE") === "1" && testBase
+    ? `${testBase.replace(/\/$/, "")}/${targetRef}`
+    : `https://github.com/manaoscloud/mnscloud-agent/releases/download/${targetRef}`;
   const fetcher = deps.fetcher ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 120_000);

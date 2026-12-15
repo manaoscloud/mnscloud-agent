@@ -60,7 +60,7 @@ try {
     deno compile --target x86_64-pc-windows-msvc --allow-net --allow-env --allow-sys `
       --allow-read `
       --allow-write="C:\ProgramData\MNSCloud,$env:TEMP" `
-      --allow-run="powershell.exe,msiexec.exe" `
+      --allow-run="powershell.exe,msiexec.exe,C:\Program Files\MNSCloud\Agent\mnscloud-agent-svc.exe" `
       --include windows/ps --output $agentExe main.ts
   }
   if ($env:SIGNER_SUBJECT) { $env:MNSCLOUD_SIGNER_SUBJECT = $env:SIGNER_SUBJECT }

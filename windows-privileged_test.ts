@@ -1,6 +1,6 @@
 import {
   runWindowsPrivileged,
-  setWindowsPrivilegedPipeForTest,
+  setWindowsPrivilegedCommandForTest,
   validateWindowsPrivilegedRequest,
   windowsPrivilegedManifest,
 } from "./windows-privileged.ts";
@@ -48,31 +48,17 @@ Deno.test("Windows privileged request validates ids and schemas", () => {
 
 Deno.test("Windows privileged helper uses one-line request and response framing", async () => {
   let request = "";
-  const response = new ReadableStream<Uint8Array>({
-    start(controller) {
-      setTimeout(() => {
-        const parsed = JSON.parse(request.trim()) as { requestId: string };
-        controller.enqueue(
-          new TextEncoder().encode(
-            JSON.stringify({
-              v: 1,
-              requestId: parsed.requestId,
-              code: 0,
-              stdout: "ok\n",
-              stderr: "",
-            }) + "\n",
-          ),
-        );
-        controller.close();
-      }, 0);
-    },
+  setWindowsPrivilegedCommandForTest(async (_executable, input) => {
+    request = input;
+    const parsed = JSON.parse(request.trim()) as { requestId: string };
+    return {
+      code: 0,
+      stdout:
+        JSON.stringify({ v: 1, requestId: parsed.requestId, code: 0, stdout: "ok\n", stderr: "" }) +
+        "\n",
+      stderr: "",
+    };
   });
-  const writable = new WritableStream<Uint8Array>({
-    write(chunk) {
-      request += new TextDecoder().decode(chunk);
-    },
-  });
-  setWindowsPrivilegedPipeForTest(() => Promise.resolve({ readable: response, writable }));
   try {
     const result = await runWindowsPrivileged("windows-posture", {}, 1000);
     assertEquals(result, { code: 0, stdout: "ok\n", stderr: "" });
@@ -81,7 +67,7 @@ Deno.test("Windows privileged helper uses one-line request and response framing"
     assertEquals(parsed.id, "windows-posture");
     assert(typeof parsed.requestId === "string");
   } finally {
-    setWindowsPrivilegedPipeForTest(null);
+    setWindowsPrivilegedCommandForTest(null);
   }
 });
 

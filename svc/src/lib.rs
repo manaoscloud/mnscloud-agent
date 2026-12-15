@@ -96,7 +96,7 @@ pub struct PipeRequest {
     pub request_id: String,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub struct PipeResponse {
     pub v: u8,
     #[serde(rename = "requestId")]
@@ -108,6 +108,29 @@ pub struct PipeResponse {
 
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_OUTPUT: usize = 1024 * 1024;
+
+pub fn encode_pipe_frame(json: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if json.len() > MAX_REQUEST {
+        return Err("frame too large");
+    }
+    if json.contains(&b'\n') {
+        return Err("frame contains newline");
+    }
+    let mut frame = Vec::with_capacity(json.len() + 1);
+    frame.extend_from_slice(json);
+    frame.push(b'\n');
+    Ok(frame)
+}
+
+pub fn decode_pipe_frame(buffer: &[u8]) -> Result<&[u8], &'static str> {
+    let Some(end) = buffer.iter().position(|byte| *byte == b'\n') else {
+        return Err("incomplete frame");
+    };
+    if end > MAX_REQUEST {
+        return Err("frame too large");
+    }
+    Ok(&buffer[..end])
+}
 
 pub fn parse_request(line: &[u8]) -> Result<PipeRequest, &'static str> {
     if line.len() > MAX_REQUEST {
@@ -310,6 +333,14 @@ pub fn expected_agent_path(actual: &str, install_dir: &str) -> bool {
     canonical_windows_path(actual) == canonical_windows_path(&expected)
 }
 
+pub fn expected_service_path(actual: &str, install_dir: &str) -> bool {
+    let expected = format!(
+        r"{}\mnscloud-agent-svc.exe",
+        install_dir.trim_end_matches(['\\', '/'])
+    );
+    canonical_windows_path(actual) == canonical_windows_path(&expected)
+}
+
 pub fn authorized_token_sid(sid: &str, service_sid: &str) -> bool {
     sid.eq_ignore_ascii_case(service_sid) || sid.eq_ignore_ascii_case("S-1-5-18")
 }
@@ -443,6 +474,18 @@ mod tests {
     }
 
     #[test]
+    fn pipe_frame_round_trip_uses_one_newline() {
+        let frame = encode_pipe_frame(br#"{"v":1}"#).unwrap();
+        assert_eq!(frame, b"{\"v\":1}\n");
+        assert_eq!(decode_pipe_frame(&frame).unwrap(), br#"{"v":1}"#);
+        assert_eq!(decode_pipe_frame(b"partial"), Err("incomplete frame"));
+        assert_eq!(
+            encode_pipe_frame(b"bad\njson"),
+            Err("frame contains newline")
+        );
+    }
+
+    #[test]
     fn update_state_transitions() {
         let state = UpdateState {
             pending: true,
@@ -485,6 +528,14 @@ mod tests {
     fn client_identity_comparisons_are_case_insensitive() {
         assert!(expected_agent_path(
             r"C:\Program Files\MNSCloud\Agent\MNSCLOUD-AGENT.EXE",
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+        assert!(expected_service_path(
+            r"C:\Program Files\MNSCloud\Agent\MNSCLOUD-AGENT-SVC.EXE",
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+        assert!(!expected_service_path(
+            r"C:\Program Files\MNSCloud\Agent\other.exe",
             r"C:\Program Files\MNSCloud\Agent"
         ));
         assert!(authorized_token_sid("s-1-5-18", "S-1-5-80-1-2-3-4-5"));
@@ -540,6 +591,12 @@ mod tests {
         assert!(accepts_signature(
             &untrusted_root,
             &policy(Some("CN=MNSCloud"), vec![pin.clone()])
+        ));
+        // An empty registry SignerSubject is intentionally not a subject pin; the
+        // compiled thumbprint pin remains sufficient for the provisional signer.
+        assert!(accepts_signature(
+            &untrusted_root,
+            &policy(Some(""), vec![pin.clone()])
         ));
         assert!(!accepts_signature(
             &untrusted_root,

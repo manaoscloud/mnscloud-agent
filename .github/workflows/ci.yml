@@ -56,6 +56,24 @@ jobs:
         env:
           SIGNER_SUBJECT: CN=MNSCloud CI Windows Agent
         run: ./scripts/build-windows.ps1 -RequireSignature
+      - name: Build signed update MSI and tampered fixture
+        shell: pwsh
+        run: |
+          $current = (Get-Content VERSION -Raw).Trim()
+          $p = $current.Split('.')
+          $next = "$($p[0]).$($p[1]).$([int]$p[2] + 1)"
+          $tree = Join-Path $env:RUNNER_TEMP 'mnscloud-agent-update-tree'
+          New-Item -ItemType Directory -Force $tree | Out-Null
+          Get-ChildItem -Force | Where-Object { $_.Name -notin @('.git', 'dist') } | Copy-Item -Destination $tree -Recurse -Force
+          Set-Content (Join-Path $tree 'VERSION') $next -NoNewline
+          & (Join-Path $tree 'scripts\build-windows.ps1') -RequireSignature
+          $tampered = Join-Path $env:RUNNER_TEMP "mnscloud-agent-$next-windows-x64-tampered.msi"
+          Copy-Item (Join-Path $tree "dist\mnscloud-agent-$next-windows-x64.msi") $tampered -Force
+          $bytes = [IO.File]::ReadAllBytes($tampered)
+          $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 1
+          [IO.File]::WriteAllBytes($tampered, $bytes)
+          "MNSCLOUD_UPDATE_MSI=$((Join-Path $tree "dist\mnscloud-agent-$next-windows-x64.msi"))" >> $env:GITHUB_ENV
+          "MNSCLOUD_TAMPERED_MSI=$tampered" >> $env:GITHUB_ENV
       - name: Verify package signatures and checksums
         shell: pwsh
         run: |
@@ -67,7 +85,7 @@ jobs:
           if (-not (Test-Path dist\SHA256SUMS)) { throw 'SHA256SUMS was not produced.' }
       - name: Exercise MSI lifecycle against mock API
         shell: pwsh
-        run: ./tests/windows-e2e.ps1 -MsiPath ((Get-ChildItem dist\*.msi | Select-Object -First 1).FullName)
+        run: ./tests/windows-e2e.ps1 -MsiPath ((Get-ChildItem dist\*.msi | Select-Object -First 1).FullName) -UpdateMsiPath $env:MNSCLOUD_UPDATE_MSI -TamperedMsiPath $env:MNSCLOUD_TAMPERED_MSI
       - name: Upload Windows package
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7
