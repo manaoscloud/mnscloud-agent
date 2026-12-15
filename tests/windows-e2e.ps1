@@ -48,6 +48,10 @@ try {
   Assert-True (-not ($policyAcl.Access | Where-Object { $_.IdentityReference -match 'MNSCloudAgent' })) 'Service account can write signature policy.'
   $staged = 'C:\Program Files\MNSCloud\Agent\staged'
   Assert-True (Test-Path $staged) 'Protected staged directory is missing.'
+  $expectedVersion = (Get-Content (Join-Path $PSScriptRoot '..\VERSION') -Raw).Trim()
+  Assert-True (Test-Path 'C:\Program Files\MNSCloud\Agent\build.json') 'build.json is not installed.'
+  Wait-Until { (Test-Path 'C:\ProgramData\MNSCloud\Agent\health.json') -and ((Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $expectedVersion) } 120
+
   $stagedAcl = Get-Acl $staged
   Assert-True (-not ($stagedAcl.Access | Where-Object { $_.IdentityReference -match 'MNSCloudAgent' })) 'Service account can write staged updates.'
   # The helper only accepts the installed service identity and the installed agent image. Verify

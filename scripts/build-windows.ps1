@@ -79,6 +79,11 @@ try {
     Invoke-Native "WiX installation" { dotnet tool install --global wix --version 5.0.2 }
   }
   Invoke-Native "WiX Util extension" { wix extension add -g WixToolset.Util.wixext/5.0.2 }
+  # Build metadata ships inside the MSI: the Agent reports this version and health.json uses it
+  # to confirm an update.
+  @{ version = $Version; buildRef = $env:GITHUB_SHA; buildDate = (Get-Date).ToUniversalTime().ToString("o"); updateChannel = "stable" } |
+    ConvertTo-Json | ForEach-Object { [IO.File]::WriteAllText((Join-Path $Dist "build.json"), $_, (New-Object System.Text.UTF8Encoding($false))) }
+  Copy-Item VERSION (Join-Path $Dist "VERSION") -Force
   Invoke-Native "WiX build" {
     wix build windows\msi\Package.wxs -ext WixToolset.Util.wixext -arch x64 -d Version=$Version `
       -o $msi
@@ -87,9 +92,6 @@ try {
   Assert-Signature $agentExe
   Assert-Signature $svcExe
   Assert-Signature $msi
-  @{ version = $Version; buildRef = $env:GITHUB_SHA; buildDate = (Get-Date).ToUniversalTime().ToString("o"); updateChannel = "stable" } |
-    ConvertTo-Json | Set-Content (Join-Path $Dist "build.json") -Encoding UTF8
-  Copy-Item VERSION (Join-Path $Dist "VERSION") -Force
   $sums = foreach ($file in @($agentExe, $svcExe, $msi)) {
     "{0}  {1}" -f (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $file -Leaf)
   }
