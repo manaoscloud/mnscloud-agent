@@ -125,17 +125,11 @@ roots = $($env:ProgramData)\MNSCloud\MediaFiles
 mounts =
 
 [capabilities]
-windows.status = true
 windows.package.install = true
 windows.service.manage = true
-windows.file.manage = true
-windows.eventlog.read = true
-windows.firewall.manage = true
-windows.defender.status = true
 mnscloud.agent.update = true
 security.crowdsec.manage = true
 security.windows.firewall.manage = true
-security.windows.eventlog.read = true
 security.windows.defender.manage = false
 shell.exec = false
 

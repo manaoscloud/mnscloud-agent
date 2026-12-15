@@ -1,6 +1,6 @@
 param(
   [string]$ApiBase = $env:MNSCLOUD_API_BASE,
-  [string]$Name = $env:AGENT_NAME,
+  [string]$InstallLabel = $env:MNSCLOUD_AGENT_INSTALL_LABEL,
   [string]$Ref = $env:MNSCLOUD_AGENT_REF
 )
 
@@ -27,6 +27,10 @@ if (Test-Path (Join-Path $RepoDir ".git")) {
   throw "Repository metadata not found; cannot check out $Ref."
 }
 
-& "$PSScriptRoot\install-agent-windows.ps1" -ApiBase $ApiBase -Name $Name
+if ($InstallLabel) {
+  & "$PSScriptRoot\install-agent-windows.ps1" -ApiBase $ApiBase -InstallLabel $InstallLabel
+} else {
+  & "$PSScriptRoot\install-agent-windows.ps1" -ApiBase $ApiBase
+}
 Restart-Service -Name "MNSCloudAgent" -Force
 Get-Service -Name "MNSCloudAgent"

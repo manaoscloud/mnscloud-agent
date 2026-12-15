@@ -116,8 +116,14 @@ jobs:
       - name: Installer PowerShell syntax
         shell: pwsh
         run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'scripts/install-agent-windows.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count -gt 0) { $errors | Write-Error; exit 1 }
+          foreach ($script in @(
+            'scripts/install-agent-windows.ps1',
+            'scripts/update-agent-windows.ps1',
+            'scripts/uninstall-agent-windows.ps1'
+          )) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path $PWD $script), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { $errors | Write-Error; exit 1 }
+          }
