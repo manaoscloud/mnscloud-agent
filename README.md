@@ -8,9 +8,9 @@ replacement of a compatible runtime; verify the other host services before choos
 Standalone native MNSCloud Agent.
 
 The Agent runs as a native service and communicates with the MNSCloud API through outbound HTTPS.
-Linux hosts use `systemd`; Windows hosts currently use a PowerShell-backed service wrapper; Macs use
-a launchd daemon. There is a single runtime: the Agent only runs work allowed by local capabilities
-declared in `agent.conf`, API assignments, and typed jobs.
+Linux hosts use `systemd`; Windows hosts use a native MSI-installed service; Macs use a launchd
+daemon. There is a single runtime: the Agent only runs work allowed by local capabilities declared
+in `agent.conf`, API assignments, and typed jobs.
 
 PABX diagnostics are typed read-only jobs, never browser-provided shell commands. The
 `trunk.registration.status`, `trunk.registration.list`, `extension.registration.status` and
@@ -40,7 +40,7 @@ sends credentials and cannot create or change a provider binding.
   `docs/macos-agent.md`)
 - macOS service: launchd daemon `cloud.manaos.mnscloud.agent`
 - Linux service: `mnscloud-agent.service`
-- Windows service wrapper: `MNSCloudAgent` (PowerShell-backed, not native)
+- Windows services: `MNSCloudAgent` and `MNSCloudAgentHelper` (native MSI package)
 - Linux configuration: `/etc/mnscloud/agent/agent.conf`
 - Windows configuration: `C:\ProgramData\MNSCloud\Agent\agent.conf`
 - Linux state: `/var/lib/mnscloud/agent`
@@ -56,9 +56,8 @@ Supported Linux systems:
 - Rocky Linux 9/10
 - AlmaLinux 9/10
 
-Windows support is a preview. Install, update, and uninstall scripts exist, but the service wrapper
-is not a native Windows service and there is no signed package. Support for Windows Server
-2019/2022/2025 and Windows 10/11 is planned and has not yet been verified on real hosts.
+Windows support is a preview until a signed release is verified on real hosts. Support for Windows
+Server 2019/2022/2025 and Windows 10/11 is planned and has not yet been verified on real hosts.
 
 Supported macOS systems (Cyber Security inventory and hardening checks only):
 
@@ -142,10 +141,10 @@ Set-ExecutionPolicy Bypass -Scope Process -Force
   -InstallLabel "windows-server-01"
 ```
 
-The Windows installer prepares Deno, creates or reuses `C:\ProgramData\MNSCloud\Agent\agent.uuid`,
-writes `agent.conf`, registers the PowerShell-backed `MNSCloudAgent` service wrapper, and starts it.
-If the enrollment command was generated from an existing offline Agent, the API returns that
-canonical Agent UUID and the installer overwrites the local UUID before starting the service.
+The Windows bootstrap downloads and verifies the MSI, which creates or reuses
+`C:\ProgramData\MNSCloud\Agent\agent.uuid`, writes `agent.conf`, registers native services, and
+starts them. If the enrollment command was generated from an existing offline Agent, the API returns
+that canonical Agent UUID and the installer overwrites the local UUID before starting the service.
 
 The enrollment token is consumed during installation. The runtime token is stored directly on the
 server at `C:\ProgramData\MNSCloud\Agent\agent.token`.
@@ -185,11 +184,11 @@ sudo bash scripts/update-latest-agent.sh --print-command
 Windows update:
 
 ```powershell
-.\scripts\update-agent-windows.ps1 -Ref "<release-tag>"
+.\scripts\update-agent-windows.ps1 -Ref "<release-tag>" -SignerThumbprint "<thumbprint>"
 ```
 
-The update command fetches tags, checks out the explicit ref, reinstalls service files, preserves
-the existing Agent UUID/token, reuses the current API base URL and local install label from
+The update command downloads and verifies the explicit release MSI, preserves the existing Agent
+UUID/token, reuses the current API base URL and local install label from
 `C:\ProgramData\MNSCloud\Agent\agent.conf`, validates the existing Agent identity against the
 MNSCloud API, then restarts the `MNSCloudAgent` service wrapper. If the Agent was deleted or its
 token is no longer valid in MNSCloud, update stops before reactivating the local service. In that

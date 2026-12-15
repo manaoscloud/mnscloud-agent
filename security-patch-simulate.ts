@@ -64,6 +64,11 @@ export type SimulateDeps = {
   manager: () => Promise<PackageManager | null>;
   hasCommand: (name: string) => Promise<boolean>;
   now?: () => number;
+  windowsPrivileged?: (
+    id: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ) => Promise<CommandResult>;
 };
 
 function list(value: unknown, pattern: RegExp, max: number, label: string): string[] {
@@ -367,14 +372,16 @@ export async function simulatePatch(
   if (!manager) return done("failed", emptyPlan(), "", "No supported package manager on this host");
 
   if (manager === "windows") {
-    const result = await deps.run(deps.powershell(), [
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-EncodedCommand",
-      deps.encode(windowsSimulateScript(request.kbs)),
-    ], timeoutMs);
+    const result = deps.windowsPrivileged
+      ? await deps.windowsPrivileged("windows-update-search", { kbs: request.kbs }, timeoutMs)
+      : await deps.run(deps.powershell(), [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        deps.encode(windowsSimulateScript(request.kbs)),
+      ], timeoutMs);
     if (result.code !== 0) {
       return done(
         "failed",

@@ -118,6 +118,11 @@ export type PostureDeps = {
   statePath: string;
   packageManager: () => Promise<"dpkg" | "rpm" | "apk" | "windows" | null>;
   now: () => Date;
+  windowsPrivileged?: (
+    id: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ) => Promise<CommandResult>;
 };
 
 export class AntivirusRequestError extends Error {}
@@ -1145,7 +1150,9 @@ async function powershell(deps: PostureDeps, script: string, timeoutMs: number) 
 }
 
 async function windowsPosture(deps: PostureDeps) {
-  const result = await powershell(deps, WINDOWS_POSTURE_SCRIPT, TIMEOUTS.windowsPosture);
+  const result = deps.windowsPrivileged
+    ? await deps.windowsPrivileged("windows-posture", {}, TIMEOUTS.windowsPosture)
+    : await powershell(deps, WINDOWS_POSTURE_SCRIPT, TIMEOUTS.windowsPosture);
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(result.stdout.trim().split("\n").pop() ?? "") as Record<string, unknown>;
@@ -1184,7 +1191,17 @@ async function windowsAction(deps: PostureDeps, action: AntivirusAction): Promis
     : action === "quick_scan"
     ? TIMEOUTS.quickScan
     : TIMEOUTS.fullScan;
-  const result = await powershell(deps, WINDOWS_ACTION_SCRIPTS[action], timeout);
+  const result = deps.windowsPrivileged
+    ? await deps.windowsPrivileged(
+      action === "update"
+        ? "defender-update"
+        : action === "quick_scan"
+        ? "defender-quick-scan"
+        : "defender-full-scan",
+      { action },
+      timeout,
+    )
+    : await powershell(deps, WINDOWS_ACTION_SCRIPTS[action], timeout);
   if (result.code !== 0) {
     return { action, outcome: "failed", message: failure(result, "Microsoft Defender") };
   }

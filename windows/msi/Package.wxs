@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <?define ServiceSid = S-1-5-80-1121963551-3657310986-1498996969-3477808975-4066092160 ?>
+  <Package Name="MNSCloud Agent" Manufacturer="MNSCloud" Version="$(var.Version)" UpgradeCode="8b27de3f-8055-4ce3-bd0d-7e8f2a503a88" Scope="perMachine">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer MNSCloud Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ENROLLMENTTOKEN" Hidden="yes" Secure="yes" /><Property Id="KEEPSTATE" Secure="yes" />
+    <Property Id="APIBASE" Secure="yes"><RegistrySearch Id="ApiBaseSearch" Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install" Name="ApiBase" Type="raw" /></Property>
+    <Property Id="INSTALLLABEL" Secure="yes"><RegistrySearch Id="InstallLabelSearch" Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install" Name="InstallLabel" Type="raw" /></Property>
+    <Property Id="PROXY" Secure="yes"><RegistrySearch Id="ProxySearch" Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install" Name="Proxy" Type="raw" /></Property>
+    <Property Id="NOPROXY" Secure="yes"><RegistrySearch Id="NoProxySearch" Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install" Name="NoProxy" Type="raw" /></Property>
+    <Property Id="REQUIRESIGNATURE" Secure="yes"><RegistrySearch Id="RequireSignatureSearch" Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Policy" Name="RequireSignature" Type="raw" /></Property>
+    <Property Id="SIGNERSUBJECT" Secure="yes"><RegistrySearch Id="SignerSubjectSearch" Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Policy" Name="SignerSubject" Type="raw" /></Property>
+    <Feature Id="Main" Title="MNSCloud Agent" Level="1"><ComponentGroupRef Id="AgentFiles" /><ComponentRef Id="AgentState" /><ComponentRef Id="AgentInstallData" /><ComponentRef Id="AgentEnrollmentToken" /><ComponentRef Id="AgentPolicy" /><ComponentRef Id="AgentStaged" /></Feature>
+    <InstallExecuteSequence><Custom Action="AddAgentGroups" After="InstallServices" Condition="NOT REMOVE" /></InstallExecuteSequence>
+  </Package>
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="MNSCloud"><Directory Id="AgentDir" Name="Agent"><Directory Id="StagedDir" Name="staged" /><Directory Id="WindowsDir" Name="windows"><Directory Id="PsDir" Name="ps" /></Directory></Directory></Directory></StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder"><Directory Id="ProgramDataMns" Name="MNSCloud"><Directory Id="AgentStateDir" Name="Agent"><Directory Id="UpdatesDir" Name="updates" /><Directory Id="LogsDir" Name="logs" /><Directory Id="TmpDir" Name="tmp" /></Directory></Directory></StandardDirectory>
+    <ComponentGroup Id="AgentFiles" Directory="AgentDir">
+      <Component Id="AgentExe" Guid="*"><File Source="dist\mnscloud-agent.exe" /></Component>
+      <Component Id="AgentSvcExe" Guid="*"><File Id="AgentSvcFile" Source="dist\mnscloud-agent-svc.exe" KeyPath="yes" /><ServiceInstall Id="AgentService" Name="MNSCloudAgent" DisplayName="MNSCloud Agent" Account="NT SERVICE\MNSCloudAgent" Start="auto" Type="ownProcess" ErrorControl="normal" Arguments="agent" /><ServiceConfig ServiceName="MNSCloudAgent" DelayedAutoStart="yes" OnInstall="yes" OnReinstall="yes" /><util:ServiceConfig ServiceName="MNSCloudAgent" FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" ResetPeriodInDays="1" RestartServiceDelayInSeconds="60" /><ServiceInstall Id="HelperService" Name="MNSCloudAgentHelper" DisplayName="MNSCloud Agent Helper" Account="LocalSystem" Start="auto" Type="ownProcess" ErrorControl="normal" Arguments="helper" /><util:ServiceConfig ServiceName="MNSCloudAgentHelper" FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" ResetPeriodInDays="1" RestartServiceDelayInSeconds="60" /><ServiceControl Id="AgentControl" Name="MNSCloudAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" /><ServiceControl Id="HelperControl" Name="MNSCloudAgentHelper" Start="install" Stop="both" Remove="uninstall" Wait="yes" /></Component>
+      <Component Id="AgentBuildJson" Guid="*"><File Id="AgentBuildJsonFile" Source="dist\build.json" KeyPath="yes" /></Component>
+      <Component Id="AgentVersionFile" Guid="*"><File Id="AgentVersionFileId" Source="dist\VERSION" KeyPath="yes" /></Component>
+      <Component Id="AgentManifest" Directory="PsDir" Guid="*"><File Source="windows\ps\manifest.json" /></Component>
+      <Files Include="..\..\windows\ps\*.ps1" Directory="PsDir" />
+    </ComponentGroup>
+    <Component Id="AgentState" Directory="AgentStateDir" Guid="4f0d6a3e-8c41-4b7e-9a51-2d6c3b9e7f10"><util:RemoveFolderEx On="uninstall" Property="AGENTSTATEFOLDER" Condition="NOT KEEPSTATE AND NOT UPGRADINGPRODUCTCODE" /><CreateFolder><PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder><CreateFolder Directory="UpdatesDir"><PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder><CreateFolder Directory="LogsDir"><PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder><CreateFolder Directory="TmpDir"><PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder></Component>
+    <Component Id="AgentInstallData" Directory="AgentDir" Guid="*"><RegistryKey Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes"><PermissionEx Sddl="D:PAI(A;CI;KA;;;SY)(A;CI;KA;;;BA)" /><RegistryValue Name="ApiBase" Value="[APIBASE]" Type="string" /><RegistryValue Name="InstallLabel" Value="[INSTALLLABEL]" Type="string" /><RegistryValue Name="Proxy" Value="[PROXY]" Type="string" /><RegistryValue Name="NoProxy" Value="[NOPROXY]" Type="string" /><RegistryValue Name="RequireSignature" Value="[REQUIRESIGNATURE]" Type="string" /></RegistryKey></Component>
+    <Component Id="AgentEnrollmentToken" Directory="AgentDir" Guid="*" Condition="ENROLLMENTTOKEN"><RegistryKey Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install"><RegistryValue Name="EnrollmentToken" Value="[ENROLLMENTTOKEN]" Type="string" /></RegistryKey></Component>
+    <Component Id="AgentPolicy" Directory="AgentDir" Guid="*"><RegistryKey Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Policy" ForceCreateOnInstall="yes" ForceDeleteOnUninstall="yes"><PermissionEx Sddl="D:PAI(A;CI;KA;;;SY)(A;CI;KA;;;BA)" /><RegistryValue Name="RequireSignature" Value="[REQUIRESIGNATURE]" Type="string" /><RegistryValue Name="SignerSubject" Value="[SIGNERSUBJECT]" Type="string" /></RegistryKey></Component>
+    <Component Id="AgentStaged" Directory="StagedDir" Guid="9b3e2c71-5d84-4f0a-b6e2-7a1c4d8f3e25"><CreateFolder><PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" /></CreateFolder></Component>
+  </Fragment>
+  <Fragment>
+    <SetProperty Id="AGENTSTATEFOLDER" Value="[CommonAppDataFolder]MNSCloud\Agent\" Before="AppSearch" Sequence="execute" />
+    <SetProperty Id="CMDLINE_APIBASE" Value="[APIBASE]" Before="AppSearch" Sequence="first" />
+    <SetProperty Id="CMDLINE_INSTALLLABEL" Value="[INSTALLLABEL]" Before="AppSearch" Sequence="first" />
+    <SetProperty Id="CMDLINE_PROXY" Value="[PROXY]" Before="AppSearch" Sequence="first" />
+    <SetProperty Id="CMDLINE_NOPROXY" Value="[NOPROXY]" Before="AppSearch" Sequence="first" />
+    <SetProperty Id="CMDLINE_REQUIRESIGNATURE" Value="[REQUIRESIGNATURE]" Before="AppSearch" Sequence="first" />
+    <SetProperty Id="CMDLINE_SIGNERSUBJECT" Value="[SIGNERSUBJECT]" Before="AppSearch" Sequence="first" />
+    <SetProperty Id="APIBASE" Value="[CMDLINE_APIBASE]" After="AppSearch" Sequence="first" Condition="CMDLINE_APIBASE" />
+    <SetProperty Id="INSTALLLABEL" Value="[CMDLINE_INSTALLLABEL]" After="AppSearch" Sequence="first" Condition="CMDLINE_INSTALLLABEL" />
+    <SetProperty Id="PROXY" Value="[CMDLINE_PROXY]" After="AppSearch" Sequence="first" Condition="CMDLINE_PROXY" />
+    <SetProperty Id="NOPROXY" Value="[CMDLINE_NOPROXY]" After="AppSearch" Sequence="first" Condition="CMDLINE_NOPROXY" />
+    <SetProperty Id="REQUIRESIGNATURE" Value="[CMDLINE_REQUIRESIGNATURE]" After="AppSearch" Sequence="first" Condition="CMDLINE_REQUIRESIGNATURE" />
+    <SetProperty Id="SIGNERSUBJECT" Value="[CMDLINE_SIGNERSUBJECT]" After="AppSearch" Sequence="first" Condition="CMDLINE_SIGNERSUBJECT" />
+    <SetProperty Id="REQUIRESIGNATURE" Action="SetREQUIRESIGNATUREDefault" Value="1" After="SetREQUIRESIGNATURE" Sequence="first" Condition="NOT REQUIRESIGNATURE" />
+    <SetProperty Id="AddAgentGroups" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;foreach ($sid in 'S-1-5-32-558','S-1-5-32-573') { Add-LocalGroupMember -SID $sid -Member 'NT SERVICE\MNSCloudAgent' -ErrorAction SilentlyContinue }; exit 0&quot;" Before="AddAgentGroups" Sequence="execute" Condition="NOT REMOVE" />
+    <CustomAction Id="AddAgentGroups" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="check" />
+  </Fragment>
+</Wix>

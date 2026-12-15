@@ -173,6 +173,9 @@ import {
   parseMaterial,
   udpTransport,
 } from "./network-device.ts";
+import { runWindowsPrivileged, runWindowsUpdateApply } from "./windows-privileged.ts";
+import { enrollWindowsAgent } from "./windows-enroll.ts";
+import { downloadWindowsUpdate } from "./windows-update.ts";
 import {
   byteBudget,
   captureCommand,
@@ -673,12 +676,10 @@ async function loadConfig(): Promise<AgentConfig> {
     : "/var/lib/mnscloud/files";
   return {
     os: AGENT_OS,
-    apiBase: getConfigValue(
-      parsed,
-      "agent",
-      "api_base",
-      "https://dev1.publichost.cloud",
-    ),
+    // Windows has no built-in control plane: the MSI must provide APIBASE (fail closed).
+    apiBase: IS_WINDOWS
+      ? requireWindowsApiBase(getConfigValue(parsed, "agent", "api_base", ""))
+      : getConfigValue(parsed, "agent", "api_base", "https://dev1.publichost.cloud"),
     name: getConfigValue(parsed, "agent", "name", "mnscloud-agent"),
     hostname: getConfigValue(parsed, "agent", "hostname", "mnscloud-agent"),
     version: build.version,
@@ -962,10 +963,23 @@ async function loadConfig(): Promise<AgentConfig> {
   };
 }
 
+function requireWindowsApiBase(value: string) {
+  if (!value.trim()) {
+    throw new Error("Windows Agent is not configured: reinstall the MSI with APIBASE.");
+  }
+  return value;
+}
+
 async function loadBuildMetadata(cwd = Deno.cwd()) {
-  const buildJson = await optionalRead(
-    `${cwd}${IS_WINDOWS ? "\\" : "/"}build.json`,
-  );
+  const executableDir = (() => {
+    const executable = Deno.execPath();
+    const separator = IS_WINDOWS ? "\\" : "/";
+    const index = executable.lastIndexOf(separator);
+    return index >= 0 ? executable.slice(0, index) : cwd;
+  })();
+  const metadataDir = IS_WINDOWS ? executableDir : cwd;
+  const buildJson = await optionalRead(`${metadataDir}${IS_WINDOWS ? "\\" : "/"}build.json`) ??
+    await optionalRead(`${cwd}${IS_WINDOWS ? "\\" : "/"}build.json`);
   let build: Record<string, unknown> = {};
   if (buildJson) {
     try {
@@ -977,9 +991,8 @@ async function loadBuildMetadata(cwd = Deno.cwd()) {
       build = {};
     }
   }
-  const versionFile = await optionalRead(
-    `${cwd}${IS_WINDOWS ? "\\" : "/"}VERSION`,
-  );
+  const versionFile = await optionalRead(`${metadataDir}${IS_WINDOWS ? "\\" : "/"}VERSION`) ??
+    await optionalRead(`${cwd}${IS_WINDOWS ? "\\" : "/"}VERSION`);
   const version = typeof build["version"] === "string" && build["version"].trim()
     ? build["version"].trim()
     : versionFile?.trim() || "0.0.0";
@@ -1984,6 +1997,12 @@ async function performHeartbeat(
     });
   } finally {
     pabxPresenceTracker.acknowledge(pabxPresence, heartbeat?.data?.pabxPresence);
+  }
+  if (IS_WINDOWS) {
+    await Deno.writeTextFile(
+      `${PROGRAM_DATA}\\MNSCloud\\Agent\\health.json`,
+      JSON.stringify({ version: config.version, ok: true, at: new Date().toISOString() }),
+    ).catch(() => undefined);
   }
   // Only an accepted heartbeat changes the switch; the upload runs detached from this call.
   void securityInventory.acknowledge(
@@ -5094,21 +5113,12 @@ async function scheduleWindowsAgentUpdate(
   config: AgentConfig,
   targetRef: string,
 ) {
-  const command = [
-    "Start-Sleep -Seconds 2",
-    `Set-Location ${powerShellQuote(config.updateRepoDir)}`,
-    `.\\scripts\\update-agent-windows.ps1 -Ref ${powerShellQuote(targetRef)}`,
-  ].join("; ");
-  const script = [
-    "Start-Process",
-    "-FilePath powershell.exe",
-    "-WindowStyle Hidden",
-    "-ArgumentList",
-    powerShellQuote(
-      `-NoProfile -ExecutionPolicy Bypass -Command ${powerShellQuote(command)}`,
-    ),
-  ].join(" ");
-  return await runPowerShell(script, Math.max(config.commandTimeoutMs, 15_000));
+  const updatesDir = `${PROGRAM_DATA}\\MNSCloud\\Agent\\updates`;
+  await downloadWindowsUpdate(targetRef, updatesDir, {
+    privileged: (_id: string, params: Record<string, unknown>, timeout: number) =>
+      runWindowsUpdateApply(params, timeout),
+  });
+  return { code: 0, stdout: "Windows MSI update handed to helper.", stderr: "" };
 }
 
 async function executeRuntimeUpdateJob(
@@ -6500,35 +6510,35 @@ async function installCyberSecurityStack(
   };
 }
 
-async function installChocolateyIfAllowed(
-  payload: Record<string, unknown> | null | undefined,
-  timeoutMs: number,
-) {
-  if (await commandAvailable("choco")) {
-    return await stepResult(
-      "Chocolatey already available",
-      "Chocolatey is already installed.",
-    );
-  }
-  if (payload?.["installChocolatey"] !== true) {
-    throw new Error(
-      "Chocolatey is required to install CrowdSec on Windows. Install Chocolatey first or pass installChocolatey=true in the job payload.",
-    );
-  }
-  return await runPowerShellInstallStep(
-    "Install Chocolatey",
-    "Set-ExecutionPolicy Bypass -Scope Process -Force; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; Invoke-Expression ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))",
-    timeoutMs,
-  );
-}
-
 async function runPowerShellInstallStep(
   label: string,
   script: string,
   timeoutMs: number,
   allowFailure = false,
 ) {
-  const result = await runPowerShell(script, timeoutMs);
+  let result;
+  if (IS_WINDOWS) {
+    const collection = /collections install ([^\s'";]+)/i.exec(script)?.[1];
+    const id = collection
+      ? "crowdsec-collection-install"
+      : label === "Enable Windows Firewall profiles"
+      ? "crowdsec-firewall-enable"
+      : label === "Start CrowdSec services"
+      ? "crowdsec-services-start"
+      : label === "Restart CrowdSec services"
+      ? "crowdsec-services-restart"
+      : null;
+    result = id
+      ? await runWindowsPrivileged(id, collection ? { collection } : { confirm: true }, timeoutMs)
+      : {
+        code: 1,
+        stdout: "",
+        stderr:
+          "On Windows, CrowdSec must be installed by an administrator; the agent manages an existing installation only",
+      };
+  } else {
+    result = await runPowerShell(script, timeoutMs);
+  }
   const step = {
     label,
     code: result.code,
@@ -6596,9 +6606,6 @@ async function installWindowsCyberSecurityStack(
     "Validate operating system",
     5,
     "Validating Windows host.",
-  );
-  steps.push(
-    await installChocolateyIfAllowed(payload, Math.min(timeoutMs, 180_000)),
   );
   steps.push(
     await runStep(
@@ -7068,12 +7075,14 @@ async function collectWindowsCrowdSecSecurityEvents(config: AgentConfig) {
   const cscli = await commandAvailable("cscli");
   if (!cscli) return { alerts: [], decisions: [] };
 
-  const alertsResult = await runPowerShell(
-    "try { cscli alerts list -o json 2>$null } catch { '[]' }",
+  const alertsResult = await runWindowsPrivileged(
+    "crowdsec-events-alerts",
+    { confirm: true },
     config.commandTimeoutMs,
   );
-  const decisionsResult = await runPowerShell(
-    "try { cscli decisions list -o json 2>$null } catch { '[]' }",
+  const decisionsResult = await runWindowsPrivileged(
+    "crowdsec-events-decisions",
+    { confirm: true },
     config.commandTimeoutMs,
   );
 
@@ -7300,6 +7309,7 @@ async function executeCyberSecurityPatchSimulate(
     encode: encodePowerShell,
     manager: hostPackageManager,
     hasCommand: async (name) => await findExecutable(name) !== null,
+    windowsPrivileged: (id, params, timeout) => runWindowsPrivileged(id, params, timeout),
   });
   await jsonRequest(config, `/agent/jobs/${job.jobUUID}/complete`, agentToken, agentUUID, {
     jobType: "cyber.security",
@@ -7366,6 +7376,7 @@ async function executeCyberSecurityPatch(
       manager: hostPackageManager,
       rebootRequired: hostRebootRequired,
       hasCommand: async (name) => await findExecutable(name) !== null,
+      windowsPrivileged: (id, params, timeout) => runWindowsPrivileged(id, params, timeout),
     }, progress),
     report,
     PATCH_PROGRESS_HEARTBEAT_MS,
@@ -7390,7 +7401,9 @@ async function executeCyberSecurityPatch(
   });
   if (reboot) {
     const step = rebootStep(IS_WINDOWS);
-    const answer = await runLocalCommand(step.command, step.args, 60_000);
+    const answer = IS_WINDOWS
+      ? await runWindowsPrivileged("windows-reboot", { delaySeconds: 120 }, 60_000)
+      : await runLocalCommand(step.command, step.args, 60_000);
     if (answer.code !== 0) {
       log("warn", "Reboot after the patch could not be scheduled.", {
         jobUUID: job.jobUUID,
@@ -7427,6 +7440,7 @@ function postureDeps(config: AgentConfig): PostureDeps {
     statePath: `${dir}${IS_WINDOWS ? "\\" : "/"}security-antivirus.json`,
     packageManager: hostPackageManager,
     now: () => new Date(),
+    windowsPrivileged: (id, params, timeout) => runWindowsPrivileged(id, params, timeout),
   };
 }
 
@@ -8936,6 +8950,15 @@ async function pollJobs(
 }
 
 async function main() {
+  if (IS_WINDOWS) {
+    await enrollWindowsAgent({
+      installJsonPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\install.json`,
+      configPath: CONFIG_PATH,
+      uuidPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.uuid`,
+      tokenPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.token`,
+      existingConfig: await optionalRead(CONFIG_PATH) ?? "",
+    });
+  }
   const config = await loadConfig();
   await applyRuntimeCapabilities(config);
   await ensureNginxEdgeRenderRevision(config).catch((error) =>

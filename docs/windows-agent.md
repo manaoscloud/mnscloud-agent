@@ -1,0 +1,61 @@
+# Windows Agent (preview)
+
+Windows uses a per-machine WiX MSI. The package installs the native `MNSCloudAgent` service and the
+LocalSystem `MNSCloudAgentHelper`; runtime configuration and enrollment are written to
+`C:\ProgramData\MNSCloud\Agent`.
+
+Install from an elevated PowerShell prompt with `scripts\install-agent-windows.ps1`, or use
+`msiexec /i mnscloud-agent-<version>-windows-x64.msi /qn APIBASE=... ENROLLMENTTOKEN=...`. The same
+MSI can be deployed as a GPO computer package or an Intune Win32 app. `-Proxy` and `NOPROXY` support
+controlled egress and TLS inspection; install the inspection CA in the machine trust store and
+verify the EDR permits the signed MNSCloud binaries.
+
+`ENROLLMENTTOKEN` on an `msiexec` command line is visible to local process-listing tools. The
+bootstrap script intentionally omits it from the command line: it accepts the token as a
+`SecureString`, writes it in-process to the protected HKLM Install key after MSI completion, and
+restarts the LocalSystem helper, which materializes `install.json` and deletes the registry value.
+
+The MSI creates state, `updates`, and `logs` with ACLs for SYSTEM, Administrators, and the Agent
+service account. The installation directory's `staged` directory is SYSTEM/Administrators-only; the
+Agent service cannot write staged MSI files or rollback state. The MSI also creates
+`HKLM\SOFTWARE\MNSCloud\Agent\Policy`, writable only by SYSTEM and Administrators, from the
+`REQUIRESIGNATURE` (default `1`) and `SIGNERSUBJECT` public properties. It also grants the service
+account Performance Monitor Users and Event Log Readers. Operational service events use the
+`MNSCloudAgent` Event Log source; helper diagnostics are in
+`C:\ProgramData\MNSCloud\Agent\logs\agent.log`.
+
+Updates download the tagged MSI and `SHA256SUMS`, verify SHA-256, then pass the candidate to the
+native helper. The helper validates the candidate through a non-reparse file handle, requires a
+matching Authenticode signer subject when policy is enabled, and stages it under the protected
+installation directory. It monitors `health.json` after the update; a matching successful heartbeat
+commits, while a ten-minute timeout reinstalls `previous.msi` once. Keep the previous MSI for
+rollback, or reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`;
+`-KeepState` retains identity state.
+
+CrowdSec must be installed by a Windows administrator, including Chocolatey and the CrowdSec Windows
+Firewall remediation component. The LocalSystem helper never installs packages or bootstraps
+Chocolatey from the internet; it manages an existing CrowdSec installation only. The signed Windows
+package build requires a signing certificate in CI and release automation skips Windows assets with
+a warning when the release certificate is not configured.
+
+Troubleshooting: check both service states, the `MNSCloudAgent` Event Viewer source, `health.json`,
+and `agent.log`; confirm outbound HTTPS, the machine trust chain, and that the configured signer is
+allowed by policy. Windows remains preview until a signed release is verified on real hosts.
+
+`APIBASE` is required: an install without it fails closed and never falls back to a built-in control
+plane. An update that fails its health check is rolled back only to a staged, hash- and
+signature-verified previous MSI; when none exists (the first update after a manual install) or three
+rollback attempts fail, the update is marked `failed` in `update.json` and the server needs a manual
+reinstall.
+
+The service host pins the signing certificate: release builds compile the thumbprint of the signing
+certificate into `mnscloud-agent-svc.exe` (`MNSCLOUD_SIGNER_THUMBPRINTS`), and an MSI update must be
+Authenticode `Valid`, match the signer subject and match a pinned thumbprint. For a certificate
+rotation, list the new thumbprint in the repository variable `WINDOWS_SIGNER_THUMBPRINTS_EXTRA` one
+release before switching certificates; administrators can override the pins with the
+`SignerThumbprints` value of `HKLM\SOFTWARE\MNSCloud\Agent\Policy`. The bootstrap script downloads
+into a fresh directory under `%ProgramData%\MNSCloud` that only SYSTEM and Administrators can reach,
+and runs `msiexec` only for a `Valid` Authenticode signature whose thumbprint is in the required
+`-SignerThumbprint` list (`MNSCLOUD_AGENT_SIGNER_THUMBPRINT`; the App install command supplies it).
+A staged MSI becomes the rollback package only after its update committed; a failed candidate is
+discarded, and a successful rollback restores the verified previous MSI as the current package.

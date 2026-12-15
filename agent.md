@@ -7,6 +7,11 @@ Docker, or any other specific function; those behaviors are represented as capab
 There is a single runtime. Its effective limits come from operating system permissions,
 `agent.conf`, synchronized capabilities, and API assignments.
 
+## Windows package
+
+Windows is a native MSI-installed service pair (`MNSCloudAgent` and `MNSCloudAgentHelper`). It is
+still preview support until a signed release is verified on real hosts; see `docs/windows-agent.md`.
+
 ## Architecture
 
 1. The installer creates the local `agent.conf`.
@@ -358,8 +363,9 @@ starts within about 2 s instead of waiting up to `poll_interval_ms`. When the AP
 lane keeps `poll_interval_ms`.
 
 Windows support is a preview. Install, update, and uninstall scripts exist, but the service wrapper
-is not a native Windows service and there is no signed package. Support for Windows Server
-2019/2022/2025 and Windows 10/11 is planned and has not yet been verified on real hosts.
+is a native MSI service pair; Windows remains preview until a signed release is verified on real
+hosts. Support for Windows Server 2019/2022/2025 and Windows 10/11 is planned and has not yet been
+verified on real hosts.
 
 Windows hosts use these implemented capabilities:
 
