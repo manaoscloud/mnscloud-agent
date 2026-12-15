@@ -84,7 +84,17 @@ try {
   Invoke-Native "WiX Util extension" { wix extension add -g WixToolset.Util.wixext/5.0.2 }
   # Build metadata ships inside the MSI: the Agent reports this version and health.json uses it
   # to confirm an update.
-  @{ version = $Version; buildRef = $env:GITHUB_SHA; buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); updateChannel = "stable" } |
+  $buildRef = $null
+  try {
+    if (Get-Command git -ErrorAction Stop) {
+      $gitRef = (& git -C $Root rev-parse HEAD 2>$null | Select-Object -First 1)
+      if ($gitRef) { $gitRef = $gitRef.ToString().Trim() }
+      if ($gitRef -match '^[0-9a-f]{40}$') { $buildRef = $gitRef }
+    }
+  } catch {}
+  if (-not $buildRef -and $env:GITHUB_SHA -match '^[0-9a-f]{40}$') { $buildRef = $env:GITHUB_SHA }
+  if (-not $buildRef) { $buildRef = 'unknown' }
+  @{ version = $Version; buildRef = $buildRef; buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"); updateChannel = "stable" } |
     ConvertTo-Json | ForEach-Object { [IO.File]::WriteAllText((Join-Path $Dist "build.json"), $_, (New-Object System.Text.UTF8Encoding($false))) }
   Copy-Item VERSION (Join-Path $Dist "VERSION") -Force
   Invoke-Native "WiX build" {
