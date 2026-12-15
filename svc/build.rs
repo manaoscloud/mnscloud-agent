@@ -25,7 +25,10 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("scripts.rs");
     fs::write(out, output).expect("write generated script table");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
-    println!("cargo:rerun-if-changed={}", root.join("../VERSION").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("../VERSION").display()
+    );
     let version = fs::read_to_string(root.join("../VERSION")).expect("read VERSION");
     println!("cargo:rustc-env=MNSCLOUD_VERSION={}", version.trim());
 }
