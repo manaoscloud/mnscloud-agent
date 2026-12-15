@@ -50,7 +50,11 @@ try {
   $staged = 'C:\Program Files\MNSCloud\Agent\staged'
   Assert-True (Test-Path $staged) 'Protected staged directory is missing.'
   $expectedVersion = (Get-Content (Join-Path $PSScriptRoot '..\VERSION') -Raw).Trim()
-  Assert-True (Test-Path 'C:\Program Files\MNSCloud\Agent\build.json') 'build.json is not installed.'
+  $buildMetadataPath = 'C:\Program Files\MNSCloud\Agent\build.json'
+  Assert-True (Test-Path $buildMetadataPath) 'build.json is not installed.'
+  $expectedBuildRef = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse HEAD 2>$null | Select-Object -First 1).ToString().Trim()
+  $buildMetadata = Get-Content $buildMetadataPath -Raw | ConvertFrom-Json
+  Assert-True ($buildMetadata.buildRef -eq $expectedBuildRef) 'build.json buildRef does not match the checkout commit.'
   Wait-Until { (Test-Path 'C:\ProgramData\MNSCloud\Agent\health.json') -and ((Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $expectedVersion) } 120
 
   $stagedAcl = Get-Acl $staged

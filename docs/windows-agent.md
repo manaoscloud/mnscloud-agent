@@ -4,6 +4,8 @@ Windows uses a per-machine WiX MSI. The package installs the native `MNSCloudAge
 LocalSystem `MNSCloudAgentHelper`; runtime configuration and enrollment are written to
 `C:\ProgramData\MNSCloud\Agent`.
 
+The MSI includes `build.json`, whose `buildRef` identifies the exact commit used to build the package.
+
 Install from an elevated PowerShell prompt with `scripts\install-agent-windows.ps1`, or use
 `msiexec /i mnscloud-agent-<version>-windows-x64.msi /qn APIBASE=... ENROLLMENTTOKEN=...`. The same
 MSI can be deployed as a GPO computer package or an Intune Win32 app. `-Proxy` and `NOPROXY` support
