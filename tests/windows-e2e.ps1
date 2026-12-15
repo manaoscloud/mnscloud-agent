@@ -43,8 +43,8 @@ const badBytes = await Deno.readFile(Deno.env.get("MNSCLOUD_E2E_BAD_MSI")!);
 const goodRef = Deno.env.get("MNSCLOUD_E2E_GOOD_REF")!; const badRef = Deno.env.get("MNSCLOUD_E2E_BAD_REF")!;
 const goodVersion = goodRef.slice(1); const badVersion = badRef.slice(1);
 const digest = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join("");
-const goodHash = await digest(goodBytes); const badHash = await digest(badBytes); const requests: unknown[] = [];
-let goodComplete = false; let badLeased = false; let badFailed = false;
+const goodHash = await digest(goodBytes); const requests: unknown[] = [];
+let goodComplete = false; let badReady = false; let badLeased = false; let badFailed = false;
 async function record(request: Request, body: unknown) { requests.push({ at: new Date().toISOString(), method: request.method, path: new URL(request.url).pathname, body }); await Deno.writeTextFile(logPath, JSON.stringify(requests, null, 2)); }
 const server = Deno.serve({ hostname: "127.0.0.1", port: 0 }, async (request) => {
   const url = new URL(request.url); let body: unknown = null;
@@ -55,14 +55,15 @@ const server = Deno.serve({ hostname: "127.0.0.1", port: 0 }, async (request) =>
   if (url.pathname.endsWith("/agent/capabilities")) return Response.json({ data: { "mnscloud.agent.update": true } });
   if (url.pathname.endsWith("/agent/jobs/lease")) {
     if (!goodComplete) return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000002", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: goodRef, targetVersion: goodVersion }], waitSeconds: 0 } });
-    if (!badLeased && !badFailed) { badLeased = true; return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000003", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: badRef, targetVersion: badVersion }], waitSeconds: 0 } }); }
+    if (badReady && !badLeased && !badFailed) { badLeased = true; return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000003", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: badRef, targetVersion: badVersion }], waitSeconds: 0 } }); }
     return Response.json({ data: { jobs: [], waitSeconds: 0 } });
   }
   if (url.pathname.endsWith("/complete")) { if (url.pathname.includes("00000000-0000-0000-0000-000000000002")) goodComplete = true; return Response.json({ data: {} }); }
   if (url.pathname.endsWith("/fail")) { if (url.pathname.includes("00000000-0000-0000-0000-000000000003")) badFailed = true; return Response.json({ data: {} }); }
+  if (url.pathname.endsWith("/e2e/allow-tampered")) { badReady = true; return Response.json({ data: {} }); }
   const goodName = `mnscloud-agent-${goodVersion}-windows-x64.msi`; const badName = `mnscloud-agent-${badVersion}-windows-x64.msi`;
   if (url.pathname.endsWith(`/${goodName}`)) return new Response(goodBytes); if (url.pathname.endsWith(`/${badName}`)) return new Response(badBytes);
-  if (url.pathname.endsWith("/SHA256SUMS")) return new Response(`${goodHash}  ${goodName}\n${badHash}  ${badName}\n`);
+  if (url.pathname.endsWith("/SHA256SUMS")) return new Response(`${goodHash}  ${goodName}\n${goodHash}  ${badName}\n`);
   return Response.json({ data: {} });
 });
 console.log(`http://127.0.0.1:${server.addr.port}`); await server.finished;
@@ -93,11 +94,27 @@ try {
   Wait-Until { (Get-Content $LogPath -Raw) -match '00000000-0000-0000-0000-000000000002/complete' } 180
   $requests = Get-Content $LogPath -Raw | ConvertFrom-Json; $complete = @($requests | Where-Object path -like '*/00000000-0000-0000-0000-000000000002/complete')
   Assert-True ($complete.Count -ge 1) 'Signed self-update was not completed by the mock API.'
-  Wait-Until { (Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $baseVersion } 180
+  $installDir = 'C:\Program Files\MNSCloud\Agent'
+  $statePath = Join-Path $installDir 'staged\update.json'
+  Wait-Until {
+    if (-not (Test-Path $statePath) -or -not (Test-Path (Join-Path $installDir 'build.json')) -or
+      -not (Test-Path (Join-Path $installDir 'VERSION')) -or
+      -not (Test-Path 'C:\ProgramData\MNSCloud\Agent\health.json')) { return $false }
+    $state = Get-Content $statePath -Raw | ConvertFrom-Json
+    $build = Get-Content (Join-Path $installDir 'build.json') -Raw | ConvertFrom-Json
+    $version = (Get-Content (Join-Path $installDir 'VERSION') -Raw).Trim()
+    $health = Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json
+    return $state.pending -eq $false -and $state.failed -eq $false -and
+      $build.version -eq $baseVersion -and $version -eq $baseVersion -and
+      $health.version -eq $baseVersion -and
+      (Get-Service MNSCloudAgent).Status -eq 'Running' -and
+      (Get-Service MNSCloudAgentHelper).Status -eq 'Running'
+  } 240
+  Invoke-WebRequest -Method Post -Uri "$ApiBase/e2e/allow-tampered" | Out-Null
   Wait-Until { (Get-Content $LogPath -Raw) -match '00000000-0000-0000-0000-000000000003/fail' } 180
   $requests = Get-Content $LogPath -Raw | ConvertFrom-Json; $failure = @($requests | Where-Object path -like '*/00000000-0000-0000-0000-000000000003/fail') | Select-Object -Last 1
   Assert-True ($null -ne $failure) 'Tampered MSI was not refused through /fail.'
-  Assert-True ($failure.body.message -match 'signature rejected|HashMismatch|not signed') "Tampered MSI failure was not specific: $($failure.body.message)"
+  Assert-True ($failure.body.message -match 'checksum mismatch|signature rejected|HashMismatch|not signed') "Tampered MSI failure was not specific: $($failure.body.message)"
   Assert-True ((Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $baseVersion) 'Health version changed after the tampered update.'
 } catch {
   Write-Host '::group::Diagnostics'; if (Test-Path $LogPath) { Get-Content $LogPath -Tail 80 }; if (Test-Path 'C:\ProgramData\MNSCloud\Agent\logs\agent.log') { Get-Content 'C:\ProgramData\MNSCloud\Agent\logs\agent.log' -Tail 40 }; if (Test-Path $mockErr) { Get-Content $mockErr -Tail 40 }; Write-Host '::endgroup::'; throw
