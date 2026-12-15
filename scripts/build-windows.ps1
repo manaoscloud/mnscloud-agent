@@ -38,8 +38,8 @@ try {
   $msi = Join-Path $Dist "mnscloud-agent-$Version-windows-x64.msi"
   Invoke-Native "deno compile" {
     deno compile --target x86_64-pc-windows-msvc --allow-net --allow-env --allow-sys `
-      --allow-read="C:\ProgramData\MNSCloud;C:\Program Files\MNSCloud\Agent;$env:TEMP" `
-      --allow-write="C:\ProgramData\MNSCloud;$env:TEMP" `
+      --allow-read="C:\ProgramData\MNSCloud,C:\Program Files\MNSCloud\Agent,$env:TEMP" `
+      --allow-write="C:\ProgramData\MNSCloud,$env:TEMP" `
       --allow-run="powershell.exe,msiexec.exe" `
       --include windows/ps --output $agentExe main.ts
   }
