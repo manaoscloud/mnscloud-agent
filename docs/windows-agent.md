@@ -31,7 +31,9 @@ An apply rejection is returned over the helper pipe with a specific reason and i
 `agent.log` as `Windows update apply failed.`. The Agent includes the job UUID, target version, and
 the same reason in its warning log and sends that reason to the job `/fail` endpoint. An empty
 `SignerSubject` registry value is treated as unset; a pinned signer thumbprint is sufficient for
-the provisional certificate's `UnknownError` Authenticode status.
+the provisional certificate's `UnknownError` Authenticode status. Staging failures distinguish
+opening, copying, hashing, signature verification, state writing, and `msiexec` launch failures;
+the helper never reports a bare apply failure.
 
 Updates download the tagged MSI and `SHA256SUMS`, verify SHA-256, then pass the candidate to the
 native helper. The helper validates the candidate through a non-reparse file handle, requires a
@@ -68,6 +70,15 @@ and runs `msiexec` only for a `Valid` Authenticode signature whose thumbprint is
 `-SignerThumbprint` list (`MNSCLOUD_AGENT_SIGNER_THUMBPRINT`; the App install command supplies it).
 A staged MSI becomes the rollback package only after its update committed; a failed candidate is
 discarded, and a successful rollback restores the verified previous MSI as the current package.
+
+The Windows CI lifecycle test builds a second, higher-version MSI with the same ephemeral signing
+certificate, serves it from a mock release endpoint, queues it as a `runtime.update` job, and waits
+for the installed version and `health.json` to change before asserting `/complete`. It then serves a
+one-byte-tampered MSI with its matching transport checksum; the helper must reject its broken
+Authenticode signature with a specific reason, leave the healthy version installed, and report that
+reason through `/fail`. The mock endpoint is selected only by the CI test environment variables
+`MNSCLOUD_WINDOWS_UPDATE_TEST_MODE=1` and `MNSCLOUD_WINDOWS_UPDATE_TEST_BASE_URL`; production MSI
+installations do not set either variable.
 
 ## Provisional signing certificate
 

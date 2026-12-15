@@ -956,9 +956,9 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
             }
         }
     };
-    if !copy_candidate(candidate, &destination, hash) {
+    if let Err(reason) = copy_candidate(candidate, &destination, hash) {
         restore();
-        return fail("cannot stage MSI");
+        return fail(reason);
     }
     let policy = signature_policy();
     if let Err(reason) = verify_authenticode(&destination, &policy) {
@@ -1242,13 +1242,17 @@ fn handle_path_is_in_updates(handle: HANDLE) -> bool {
     actual == root || actual.starts_with(&(root + "\\"))
 }
 
-fn copy_candidate(mut source: std::fs::File, destination: &Path, expected_hash: &str) -> bool {
+fn copy_candidate(
+    mut source: std::fs::File,
+    destination: &Path,
+    expected_hash: &str,
+) -> Result<(), &'static str> {
     let Ok(mut output) = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)
     else {
-        return false;
+        return Err("cannot create protected staged MSI");
     };
     let mut hasher = sha2::Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -1256,14 +1260,20 @@ fn copy_candidate(mut source: std::fs::File, destination: &Path, expected_hash: 
         let read = match source.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => read,
-            Err(_) => return false,
+            Err(_) => return Err("cannot read downloaded MSI"),
         };
         if output.write_all(&buffer[..read]).is_err() {
-            return false;
+            return Err("cannot write protected staged MSI");
         }
         hasher.update(&buffer[..read]);
     }
-    output.flush().is_ok() && format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected_hash)
+    if output.flush().is_err() {
+        return Err("cannot flush protected staged MSI");
+    }
+    if !format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected_hash) {
+        return Err("staged MSI SHA-256 does not match the update job");
+    }
+    Ok(())
 }
 
 fn hash_staged_file(path: &Path) -> Option<String> {

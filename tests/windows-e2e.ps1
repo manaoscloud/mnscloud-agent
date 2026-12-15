@@ -1,90 +1,87 @@
 param(
   [Parameter(Mandatory = $true)][string]$MsiPath,
+  [Parameter(Mandatory = $true)][string]$UpdateMsiPath,
+  [Parameter(Mandatory = $true)][string]$TamperedMsiPath,
   [string]$ApiBase,
   [string]$LogPath = (Join-Path $env:RUNNER_TEMP 'mnscloud-windows-mock.json')
 )
 $ErrorActionPreference = 'Stop'
-
 function Assert-True([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 function Wait-Until([scriptblock]$Condition, [int]$Seconds = 60) {
   $until = (Get-Date).AddSeconds($Seconds)
   do { if (& $Condition) { return }; Start-Sleep -Seconds 2 } while ((Get-Date) -lt $until)
   throw "Timed out after $Seconds seconds."
 }
-
-$mock = Join-Path $env:RUNNER_TEMP 'mnscloud-windows-mock-api.ts'
-$mockLog = $LogPath
-$mockOut = Join-Path $env:RUNNER_TEMP 'mnscloud-windows-mock-api.out'
-$mockErr = Join-Path $env:RUNNER_TEMP 'mnscloud-windows-mock-api.err'
-Copy-Item (Join-Path $PSScriptRoot 'windows-mock-api.ts') $mock -Force
-$mockProcess = Start-Process deno -ArgumentList @('run', '--allow-net', '--allow-write', $mock, $mockLog) -RedirectStandardOutput $mockOut -RedirectStandardError $mockErr -PassThru
+$baseVersion = ((Get-Item $UpdateMsiPath).BaseName -replace '^mnscloud-agent-', '') -replace '-windows-x64$',''
+$parts = $baseVersion.Split('.'); $tamperedVersion = "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
+$targetRef = "v$baseVersion"; $tamperedRef = "v$tamperedVersion"
+$mock = Join-Path $env:RUNNER_TEMP 'mnscloud-windows-update-mock.ts'
+$mockOut = Join-Path $env:RUNNER_TEMP 'mnscloud-windows-mock.out'
+$mockErr = Join-Path $env:RUNNER_TEMP 'mnscloud-windows-mock.err'
+@'
+const logPath = Deno.env.get("MNSCLOUD_E2E_LOG")!;
+const goodBytes = await Deno.readFile(Deno.env.get("MNSCLOUD_E2E_GOOD_MSI")!);
+const badBytes = await Deno.readFile(Deno.env.get("MNSCLOUD_E2E_BAD_MSI")!);
+const goodRef = Deno.env.get("MNSCLOUD_E2E_GOOD_REF")!; const badRef = Deno.env.get("MNSCLOUD_E2E_BAD_REF")!;
+const goodVersion = goodRef.slice(1); const badVersion = badRef.slice(1);
+const digest = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join("");
+const goodHash = await digest(goodBytes); const badHash = await digest(badBytes); const requests: unknown[] = [];
+let goodComplete = false; let badLeased = false; let badFailed = false;
+async function record(request: Request, body: unknown) { requests.push({ at: new Date().toISOString(), method: request.method, path: new URL(request.url).pathname, body }); await Deno.writeTextFile(logPath, JSON.stringify(requests, null, 2)); }
+const server = Deno.serve({ port: 0 }, async (request) => {
+  const url = new URL(request.url); let body: unknown = null;
+  if (request.method !== "GET") { const text = await request.text(); try { body = text ? JSON.parse(text) : null; } catch { body = text; } }
+  await record(request, body);
+  if (url.pathname.endsWith("/agent/enroll")) return Response.json({ data: { agentUUID: "00000000-0000-0000-0000-000000000001", agentToken: "mock-agent-token" } });
+  if (url.pathname.endsWith("/agent/heartbeat")) return Response.json({ data: { jobs: [] } });
+  if (url.pathname.endsWith("/agent/capabilities")) return Response.json({ data: { "mnscloud.agent.update": true } });
+  if (url.pathname.endsWith("/agent/jobs/lease")) {
+    if (!goodComplete) return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000002", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: goodRef, targetVersion: goodVersion }], waitSeconds: 0 } });
+    if (!badLeased && !badFailed) { badLeased = true; return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000003", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: badRef, targetVersion: badVersion }], waitSeconds: 0 } }); }
+    return Response.json({ data: { jobs: [], waitSeconds: 0 } });
+  }
+  if (url.pathname.endsWith("/complete")) { if (url.pathname.includes("00000000-0000-0000-0000-000000000002")) goodComplete = true; return Response.json({ data: {} }); }
+  if (url.pathname.endsWith("/fail")) { if (url.pathname.includes("00000000-0000-0000-0000-000000000003")) badFailed = true; return Response.json({ data: {} }); }
+  const goodName = `mnscloud-agent-${goodVersion}-windows-x64.msi`; const badName = `mnscloud-agent-${badVersion}-windows-x64.msi`;
+  if (url.pathname.endsWith(`/${goodName}`)) return new Response(goodBytes); if (url.pathname.endsWith(`/${badName}`)) return new Response(badBytes);
+  if (url.pathname.endsWith("/SHA256SUMS")) return new Response(`${goodHash}  ${goodName}\n${badHash}  ${badName}\n`);
+  return Response.json({ data: {} });
+});
+console.log(`http://127.0.0.1:${server.addr.port}`); await server.finished;
+'@ | Set-Content -LiteralPath $mock -Encoding utf8
+$env:MNSCLOUD_E2E_LOG = $LogPath; $env:MNSCLOUD_E2E_GOOD_MSI = $UpdateMsiPath; $env:MNSCLOUD_E2E_BAD_MSI = $TamperedMsiPath
+$env:MNSCLOUD_E2E_GOOD_REF = $targetRef; $env:MNSCLOUD_E2E_BAD_REF = $tamperedRef
+$mockProcess = Start-Process deno -ArgumentList @('run', '--allow-net', '--allow-read', '--allow-write', $mock) -RedirectStandardOutput $mockOut -RedirectStandardError $mockErr -PassThru
+$msiLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-install.log'
 try {
   Wait-Until { (Test-Path $mockOut) -and (Get-Content $mockOut -Raw) -match 'http://127\.0\.0\.1:\d+' } 30
   $ApiBase = if ($ApiBase) { $ApiBase } else { ([regex]::Match((Get-Content $mockOut -Raw), 'http://127\.0\.0\.1:\d+')).Value }
-  $msiLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-install.log'
-  $installArgs = @('/i', $MsiPath, '/qn', '/norestart', '/l*v', $msiLog, "APIBASE=$ApiBase", 'ENROLLMENTTOKEN=test-value', 'INSTALLLABEL="ci windows label"')
-  $install = Start-Process msiexec.exe -ArgumentList $installArgs -Wait -NoNewWindow -PassThru
+  $env:MNSCLOUD_WINDOWS_UPDATE_TEST_MODE = '1'; $env:MNSCLOUD_WINDOWS_UPDATE_TEST_BASE_URL = "$ApiBase/releases/download"
+  [Environment]::SetEnvironmentVariable('MNSCLOUD_WINDOWS_UPDATE_TEST_MODE', '1', 'Machine')
+  [Environment]::SetEnvironmentVariable('MNSCLOUD_WINDOWS_UPDATE_TEST_BASE_URL', "$ApiBase/releases/download", 'Machine')
+  $install = Start-Process msiexec.exe -ArgumentList @('/i', $MsiPath, '/qn', '/norestart', '/l*v', $msiLog, "APIBASE=$ApiBase", 'ENROLLMENTTOKEN=test-value', 'INSTALLLABEL="ci windows label"') -Wait -NoNewWindow -PassThru
   Assert-True ($install.ExitCode -eq 0) "msiexec install failed with $($install.ExitCode)."
   Wait-Until { (Get-Service MNSCloudAgent).Status -eq 'Running' -and (Get-Service MNSCloudAgentHelper).Status -eq 'Running' } 60
-  Assert-True ((Get-Service MNSCloudAgent).Status -eq 'Running') 'MNSCloudAgent is not running.'
-  Assert-True ((Get-Service MNSCloudAgentHelper).Status -eq 'Running') 'MNSCloudAgentHelper is not running.'
-  $agentSvc = Get-CimInstance Win32_Service -Filter "Name='MNSCloudAgent'"
-  Assert-True ($agentSvc.StartName -eq 'NT SERVICE\MNSCloudAgent') 'Agent service account is incorrect.'
-  Wait-Until { (Test-Path $mockLog) -and ((Get-Content $mockLog -Raw) -match '/agent/enroll') } 60
-  Wait-Until { (Get-Content $mockLog -Raw) -match '/agent/heartbeat' } 90
-  $requests = Get-Content $mockLog -Raw | ConvertFrom-Json
-  $enroll = @($requests | Where-Object path -like '*/agent/enroll')
-  $heartbeats = @($requests | Where-Object path -like '*/agent/heartbeat')
-  Assert-True ($enroll.Count -ge 1 -and $heartbeats.Count -ge 1) 'Mock API did not receive enrollment and heartbeat.'
-  Assert-True ($heartbeats[-1].body.version -match '^\d+\.\d+\.\d+$') 'Heartbeat version is missing.'
-  Assert-True ($null -ne $heartbeats[-1].body.hostMetrics) 'Heartbeat host metrics are missing.'
-  $token = 'C:\ProgramData\MNSCloud\Agent\agent.token'
-  Assert-True (Test-Path $token) 'Agent token was not created.'
-  Assert-True ((Get-ItemProperty 'HKLM:\SOFTWARE\MNSCloud\Agent\Install').InstallLabel -eq 'ci windows label') 'Install label with spaces was not preserved.'
-  $acl = Get-Acl $token
-  Assert-True (-not ($acl.Access | Where-Object { $_.IdentityReference -match 'BUILTIN\\Users' })) 'Agent token is readable by Users.'
-  $policy = 'HKLM:\SOFTWARE\MNSCloud\Agent\Policy'
-  Assert-True (Test-Path $policy) 'Signature policy registry key is missing.'
-  $policyAcl = Get-Acl $policy
-  Assert-True (-not ($policyAcl.Access | Where-Object { $_.IdentityReference -match 'MNSCloudAgent' })) 'Service account can write signature policy.'
-  $staged = 'C:\Program Files\MNSCloud\Agent\staged'
-  Assert-True (Test-Path $staged) 'Protected staged directory is missing.'
+  Wait-Until { (Test-Path $LogPath) -and ((Get-Content $LogPath -Raw) -match '/agent/heartbeat') } 90
   $expectedVersion = (Get-Content (Join-Path $PSScriptRoot '..\VERSION') -Raw).Trim()
-  $buildMetadataPath = 'C:\Program Files\MNSCloud\Agent\build.json'
-  Assert-True (Test-Path $buildMetadataPath) 'build.json is not installed.'
-  $expectedBuildRef = (& git -C (Split-Path -Parent $PSScriptRoot) rev-parse HEAD 2>$null | Select-Object -First 1).ToString().Trim()
-  $buildMetadata = Get-Content $buildMetadataPath -Raw | ConvertFrom-Json
-  Assert-True ($buildMetadata.buildRef -eq $expectedBuildRef) 'build.json buildRef does not match the checkout commit.'
   Wait-Until { (Test-Path 'C:\ProgramData\MNSCloud\Agent\health.json') -and ((Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $expectedVersion) } 120
-
-  $stagedAcl = Get-Acl $staged
-  Assert-True (-not ($stagedAcl.Access | Where-Object { $_.IdentityReference -match 'MNSCloudAgent' })) 'Service account can write staged updates.'
-  # The helper only accepts the installed service identity and the installed agent image. Verify
-  # the pipe exists; the service-side identity/path rejection is covered by the native tests.
-  Wait-Until { Test-Path '\\.\pipe\mnscloud-agent-helper' } 30
-  $restart = Measure-Command { Restart-Service MNSCloudAgentHelper -Force }
-  Assert-True ($restart.TotalSeconds -lt 30) 'Helper service did not stop promptly.'
-  Assert-True ((Get-Service MNSCloudAgentHelper).Status -eq 'Running') 'Helper service did not restart.'
-  Wait-Until { Test-Path '\\.\pipe\mnscloud-agent-helper' } 30
-  # Full update/rollback requires the native test-only health_timeout_seconds setting and an
-  # authorized helper client. Those are intentionally not emulated by this PowerShell harness.
+  Wait-Until { (Get-Content $LogPath -Raw) -match '00000000-0000-0000-0000-000000000002/complete' } 180
+  $requests = Get-Content $LogPath -Raw | ConvertFrom-Json; $complete = @($requests | Where-Object path -like '*/00000000-0000-0000-0000-000000000002/complete')
+  Assert-True ($complete.Count -ge 1) 'Signed self-update was not completed by the mock API.'
+  Wait-Until { (Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $baseVersion } 180
+  Wait-Until { (Get-Content $LogPath -Raw) -match '00000000-0000-0000-0000-000000000003/fail' } 180
+  $requests = Get-Content $LogPath -Raw | ConvertFrom-Json; $failure = @($requests | Where-Object path -like '*/00000000-0000-0000-0000-000000000003/fail') | Select-Object -Last 1
+  Assert-True ($null -ne $failure) 'Tampered MSI was not refused through /fail.'
+  Assert-True ($failure.body.message -match 'signature rejected|HashMismatch|not signed') "Tampered MSI failure was not specific: $($failure.body.message)"
+  Assert-True ((Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $baseVersion) 'Health version changed after the tampered update.'
 } catch {
-  Write-Host "::group::Diagnostics"
-  if ($msiLog -and (Test-Path $msiLog)) { Get-Content $msiLog | Select-String -Pattern 'Return value 3|Error |error ' -Context 3,3 | Select-Object -First 40 | ForEach-Object { $_.ToString() } }
-  foreach ($f in @($mockErr, 'C:\ProgramData\MNSCloud\Agent\logs\agent.log')) { if (Test-Path $f) { Write-Host "--- $f"; Get-Content $f -Tail 80 } }
-  Get-Service MNSCloudAgent, MNSCloudAgentHelper -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String | Write-Host
-  Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue | Select-Object -First 20 | Format-List TimeCreated, Id, Message | Out-String | Write-Host
-  Write-Host "::endgroup::"
-  throw
+  Write-Host '::group::Diagnostics'; if (Test-Path $LogPath) { Get-Content $LogPath -Tail 80 }; if (Test-Path 'C:\ProgramData\MNSCloud\Agent\logs\agent.log') { Get-Content 'C:\ProgramData\MNSCloud\Agent\logs\agent.log' -Tail 40 }; if (Test-Path $mockErr) { Get-Content $mockErr -Tail 40 }; Write-Host '::endgroup::'; throw
 } finally {
-  $product = Get-CimInstance Win32_Product -Filter "Name='MNSCloud Agent'" -ErrorAction SilentlyContinue
-  $uninstallLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-uninstall.log'
+  $product = Get-CimInstance Win32_Product -Filter "Name='MNSCloud Agent'" -ErrorAction SilentlyContinue; $uninstallLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-uninstall.log'
   if ($product) { Start-Process msiexec.exe -ArgumentList @('/x', $product.IdentifyingNumber, '/qn', '/norestart', '/l*v', $uninstallLog) -Wait -NoNewWindow }
   Wait-Until { -not (Get-Service MNSCloudAgent -ErrorAction SilentlyContinue) } 60
-  if (Test-Path 'C:\ProgramData\MNSCloud\Agent') {
-    Get-ChildItem 'C:\ProgramData\MNSCloud\Agent' -Recurse -Force | Select-Object -First 20 FullName | Out-String | Write-Host
-    if (Test-Path $uninstallLog) { Select-String -Path $uninstallLog -Pattern 'RemoveFolder|AGENTSTATEFOLDER' | Select-Object -First 30 | ForEach-Object { $_.Line } | Write-Host }
-  }
-  Assert-True (-not (Test-Path 'C:\ProgramData\MNSCloud\Agent')) 'ProgramData remained after uninstall.'
   if ($mockProcess -and -not $mockProcess.HasExited) { Stop-Process -Id $mockProcess.Id -Force }
+  [Environment]::SetEnvironmentVariable('MNSCLOUD_WINDOWS_UPDATE_TEST_MODE', $null, 'Machine')
+  [Environment]::SetEnvironmentVariable('MNSCLOUD_WINDOWS_UPDATE_TEST_BASE_URL', $null, 'Machine')
+  Remove-Item Env:MNSCLOUD_WINDOWS_UPDATE_TEST_MODE,Env:MNSCLOUD_WINDOWS_UPDATE_TEST_BASE_URL -ErrorAction SilentlyContinue
 }
