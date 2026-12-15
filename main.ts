@@ -125,7 +125,12 @@ import {
   readSofiaRegistrations,
   sofiaProfiles,
 } from "./pabx-freeswitch-user-agent.ts";
-import { JOB_LONG_POLL_MAX_SECONDS, jobLongPollSeconds, runLane } from "./scheduler.ts";
+import {
+  JOB_LONG_POLL_MAX_SECONDS,
+  jobLeaseRequestTimeoutMs,
+  jobLongPollSeconds,
+  runLane,
+} from "./scheduler.ts";
 import { MACOS_UPDATE_LABEL, macosUpdatePlist } from "./macos-agent.ts";
 import {
   collectSecurityInventory,
@@ -5286,6 +5291,12 @@ async function executeRuntimeUpdateJob(
         stderr ? `stderr:\n${stderr}` : "",
         `Guidance: review the failing step above, correct the local prerequisite, then retry the same version.`,
       ].filter(Boolean).join("\n");
+      log("warn", "Runtime update failed.", {
+        jobUUID: job.jobUUID,
+        product,
+        targetRef,
+        error: message,
+      });
       await failJob(
         config,
         job.jobUUID,
@@ -5339,13 +5350,20 @@ async function executeRuntimeUpdateJob(
       scheduled,
     });
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log("warn", "Runtime update failed.", {
+      jobUUID: job.jobUUID,
+      product,
+      targetRef,
+      error: message,
+    });
     await failJob(
       config,
       job.jobUUID,
       agentUUID,
       agentToken,
       "RUNTIME_UPDATE_FAILED",
-      error instanceof Error ? error.message : String(error),
+      message,
       "runtime.update",
     );
   }
@@ -8943,8 +8961,14 @@ async function pollJobs(
   agentToken: string,
 ): Promise<boolean> {
   const waitSeconds = jobLongPollSeconds(config.jobWaitSeconds, config.requestTimeoutMs);
+  const leaseConfig = waitSeconds > 0
+    ? {
+      ...config,
+      requestTimeoutMs: jobLeaseRequestTimeoutMs(config.requestTimeoutMs, waitSeconds),
+    }
+    : config;
   const result = await jsonRequest<{ data?: { jobs?: LeaseJob[]; waitSeconds?: number } }>(
-    config,
+    leaseConfig,
     "/agent/jobs/lease",
     agentToken,
     agentUUID,
@@ -8953,6 +8977,20 @@ async function pollJobs(
   for (const job of result.data?.jobs ?? []) {
     // Serial execution bounds subprocesses and streams to one active leased job (a security patch
     // runs in its own lane, enqueuePatchLane, and DNS monitor cycles in the background).
+    log("info", "Agent job leased.", {
+      jobUUID: job.jobUUID,
+      jobType: job.jobType ?? null,
+      product: typeof job.product === "string"
+        ? job.product
+        : typeof job.payload?.product === "string"
+        ? job.payload.product
+        : null,
+      capability: typeof job.capability === "string"
+        ? job.capability
+        : typeof job.payload?.capability === "string"
+        ? job.payload.capability
+        : null,
+    });
     await executeLeasedJob(job, config, agentUUID, agentToken); // NOSONAR: intentional single-flight job lane.
   }
   return waitSeconds > 0 && Number(result.data?.waitSeconds ?? 0) > 0;
