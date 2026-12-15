@@ -256,7 +256,7 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
             Some(&mut size),
         )
     };
-    if result != ERROR_SUCCESS || size % 2 != 0 {
+    if result != ERROR_SUCCESS || !size.is_multiple_of(2) {
         return Err(());
     }
     bytes.truncate(size as usize);
