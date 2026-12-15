@@ -26,21 +26,22 @@ line and receives exactly one JSON response:
 ```
 
 Requests are capped at 64 KiB, output streams at 1 MiB, and script execution defaults to a
-15-minute manifest timeout. Script IDs, parameter types, enums, and SHA-256 values come from
-`../windows/ps/manifest.json`; `build.rs` verifies every file and embeds its source. Invalid or
-unknown requests return code 2 without invoking PowerShell. Parameters and the temporary script
-are written below the SYSTEM-only Agent temporary directory and removed after execution.
+10-minute manifest timeout (30 minutes for Windows Update). Script IDs, parameter types, enums,
+and SHA-256 values come from `../windows/ps/manifest.json`; `build.rs` verifies every file and
+embeds its source. Invalid or unknown requests return code 2 without invoking PowerShell. The
+source is passed as an encoded command, never as a script file. `MNSCLOUD_PS_PARAMS` points to a
+short-lived JSON file in the protected Agent temp directory to preserve the existing script
+transport contract.
 
 ## Updates and rollback
 
-`agent.update.apply` is handled in Rust. It accepts `msiPath`, `sha256`, and `version`, requires the
-MSI to be inside `C:\ProgramData\MNSCloud\Agent\updates`, verifies the digest, preserves
-`current.msi` as `previous.msi`, writes a pending `update.json`, and launches detached `msiexec` with
-`/qn /norestart REINSTALL=ALL REINSTALLMODE=vomus`. The configured update policy defaults to
-signature verification and can require an Authenticode signer subject. On helper start, a pending
-state is completed only after `health.json` reports the requested version and `ok:true` within ten
-minutes; otherwise the previous MSI is installed and the state records rollback. The transition
-logic is pure and unit-tested.
+`agent.update.apply` is handled in Rust. It accepts `msiPath`, `sha256`, and a strict semantic
+version, requires the MSI to be inside `C:\ProgramData\MNSCloud\Agent\updates`, verifies the
+digest, copies the candidate into `updates\staged`, writes a pending `update.json` with unix-second
+`startedAt`, and launches detached `msiexec` only on the staged copy. A monitor can commit after a
+matching healthy report or install the previous MSI after the ten-minute deadline. Authenticode
+verification is a required Windows-layer check before installation; disabling it is explicitly a
+development configuration. The transition logic is pure and unit-tested.
 
 The service writes operational events to the `MNSCloudAgent` Windows Event Log source and rotates
 `C:\ProgramData\MNSCloud\Agent\logs\svc.log` at five 5 MiB files. No tenant authorization,

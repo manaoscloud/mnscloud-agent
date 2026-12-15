@@ -22,9 +22,15 @@ pub fn parse_config(input: &str) -> AgentConfig {
     let mut section = "";
     for raw in input.lines() {
         let line = raw.trim();
-        if line.starts_with('[') && line.ends_with(']') { section = &line[1..line.len() - 1]; continue; }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        let key = key.trim(); let value = value.trim().trim_matches('"');
+        if line.starts_with('[') && line.ends_with(']') {
+            section = &line[1..line.len() - 1];
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim().trim_matches('"');
         match (section, key) {
             ("agent", "proxy") if !value.is_empty() => c.proxy = Some(value.to_owned()),
             ("agent", "no_proxy") if !value.is_empty() => c.no_proxy = Some(value.to_owned()),
@@ -44,7 +50,9 @@ pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_OUTPUT: usize = 1024 * 1024;
 
 pub fn parse_request(line: &[u8]) -> Result<PipeRequest, &'static str> {
-    if line.len() > MAX_REQUEST { return Err("request too large"); }
+    if line.len() > MAX_REQUEST {
+        return Err("request too large");
+    }
     let request: PipeRequest = serde_json::from_slice(line).map_err(|_| "invalid JSON")?;
     if request.v != 1 || request.id.is_empty() || request.request_id.is_empty() { return Err("invalid request"); }
     Ok(request)
@@ -55,14 +63,35 @@ pub struct Script { pub id: &'static str, pub params: &'static str, pub source: 
 include!(concat!(env!("OUT_DIR"), "/scripts.rs"));
 
 fn type_matches(value: &Value, kind: &str) -> bool {
-    match kind { "string" => value.is_string(), "boolean" => value.is_boolean(), "integer" => value.as_i64().is_some(), "string[]" => value.as_array().is_some_and(|a| a.iter().all(Value::is_string)), _ => false }
+    match kind {
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "integer" => value.as_i64().is_some(),
+        "string[]" => value
+            .as_array()
+            .is_some_and(|a| a.iter().all(Value::is_string)),
+        _ => false,
+    }
 }
 pub fn validate_script(id: &str, params: &Value) -> Result<&'static Script, &'static str> {
     let script = SCRIPTS.iter().find(|s| s.id == id).ok_or("unknown script")?;
     let schema: BTreeMap<String, Value> = serde_json::from_str(script.params).map_err(|_| "invalid schema")?;
     let object = params.as_object().ok_or("params must be object")?;
-    if object.len() != schema.len() { return Err("params do not match schema"); }
-    for (key, spec) in schema { let kind = spec["type"].as_str().ok_or("invalid schema")?; let value = object.get(&key).ok_or("missing parameter")?; if !type_matches(value, kind) { return Err("parameter type mismatch"); } if let Some(enums) = spec["enum"].as_array() { if !enums.iter().any(|v| v == value) { return Err("parameter value not allowed"); } } }
+    if object.len() != schema.len() {
+        return Err("params do not match schema");
+    }
+    for (key, spec) in schema {
+        let kind = spec["type"].as_str().ok_or("invalid schema")?;
+        let value = object.get(&key).ok_or("missing parameter")?;
+        if !type_matches(value, kind) {
+            return Err("parameter type mismatch");
+        }
+        if let Some(enums) = spec["enum"].as_array()
+            && !enums.iter().any(|v| v == value)
+        {
+            return Err("parameter value not allowed");
+        }
+    }
     Ok(script)
 }
 
@@ -83,7 +112,29 @@ pub fn update_action(state: &UpdateState, health_version: Option<&str>, health_o
     else if elapsed >= Duration::from_secs(600) { UpdateAction::Rollback } else { UpdateAction::Wait }
 }
 
-pub fn backoff(attempt: u32) -> Duration { Duration::from_secs(1_u64.checked_shl(attempt.min(8)).unwrap_or(256).min(300)) }
+pub fn parse_started_at(value: &str) -> Option<u64> {
+    value.parse().ok()
+}
+
+pub fn elapsed_since(started_at: &str, now: u64) -> Option<Duration> {
+    parse_started_at(started_at).map(|started| Duration::from_secs(now.saturating_sub(started)))
+}
+
+pub fn valid_version(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let valid_part = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    valid_part(parts.next()) && valid_part(parts.next()) && valid_part(parts.next()) && parts.next().is_none()
+}
+
+pub fn valid_sha256(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs(1_u64.checked_shl(attempt.min(8)).unwrap_or(256).min(300))
+}
 
 #[cfg(windows)]
 pub mod windows_runtime;
@@ -91,9 +142,42 @@ pub mod windows_runtime;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn config_defaults_and_overrides() { let c = parse_config("[agent]\nproxy = http://proxy\n[update]\nrequire_signature=false\nsigner_subject=CN=x"); assert_eq!(c.proxy.as_deref(), Some("http://proxy")); assert!(!c.require_signature); assert_eq!(c.signer_subject.as_deref(), Some("CN=x")); }
-    #[test] fn validates_manifest_schema() { assert!(validate_script("windows-posture", &serde_json::json!({})).is_ok()); assert!(validate_script("defender-update", &serde_json::json!({"action":"quick_scan"})).is_err()); }
-    #[test] fn request_limits_and_shape() { let r = parse_request(br#"{"v":1,"id":"x","params":{},"requestId":"r"}"#).unwrap(); assert_eq!(r.id, "x"); assert!(parse_request(&vec![b'x'; MAX_REQUEST + 1]).is_err()); }
-    #[test] fn update_state_transitions() { let s = UpdateState { pending: true, version: "1".into(), started_at: "now".into(), rollback: false }; assert_eq!(update_action(&s, Some("1"), true, Duration::ZERO), UpdateAction::Commit); assert_eq!(update_action(&s, Some("2"), true, Duration::from_secs(600)), UpdateAction::Rollback); }
-    #[test] fn backoff_is_bounded() { assert_eq!(backoff(0), Duration::from_secs(1)); assert_eq!(backoff(20), Duration::from_secs(256)); }
+    #[test]
+    fn config_defaults_and_overrides() {
+        let c = parse_config("[agent]\nproxy = http://proxy\n[update]\nrequire_signature=false\nsigner_subject=CN=x");
+        assert_eq!(c.proxy.as_deref(), Some("http://proxy"));
+        assert!(!c.require_signature);
+        assert_eq!(c.signer_subject.as_deref(), Some("CN=x"));
+    }
+    #[test]
+    fn validates_manifest_schema() {
+        assert!(validate_script("windows-posture", &serde_json::json!({})).is_ok());
+        assert!(validate_script("defender-update", &serde_json::json!({"action":"quick_scan"})).is_err());
+    }
+    #[test]
+    fn request_limits_and_shape() {
+        let r = parse_request(br#"{"v":1,"id":"x","params":{},"requestId":"r"}"#).unwrap();
+        assert_eq!(r.id, "x");
+        assert!(parse_request(&vec![b'x'; MAX_REQUEST + 1]).is_err());
+    }
+    #[test]
+    fn update_state_transitions() {
+        let s = UpdateState { pending: true, version: "1".into(), started_at: "100".into(), rollback: false };
+        assert_eq!(update_action(&s, Some("1"), true, Duration::ZERO), UpdateAction::Commit);
+        assert_eq!(update_action(&s, Some("2"), true, Duration::from_secs(600)), UpdateAction::Rollback);
+    }
+    #[test]
+    fn elapsed_and_validation_are_strict() {
+        assert_eq!(elapsed_since("100", 160), Some(Duration::from_secs(60)));
+        assert_eq!(elapsed_since("bad", 160), None);
+        assert!(valid_version("1.2.3"));
+        assert!(!valid_version("1.2"));
+        assert!(valid_sha256(&"a".repeat(64)));
+        assert!(!valid_sha256("deadbeef"));
+    }
+    #[test]
+    fn backoff_is_bounded() {
+        assert_eq!(backoff(0), Duration::from_secs(1));
+        assert_eq!(backoff(20), Duration::from_secs(256));
+    }
 }
