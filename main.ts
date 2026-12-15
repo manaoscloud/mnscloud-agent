@@ -5351,6 +5351,14 @@ async function executeRuntimeUpdateJob(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const version = targetVersion || targetRef.replace(/^v/, "") || "unknown";
+    if (product === "mnscloud-agent" && IS_WINDOWS) {
+      log("warn", "Windows update apply failed.", {
+        jobUUID: job.jobUUID,
+        version,
+        reason: message,
+      });
+    }
     log("warn", "Runtime update failed.", {
       jobUUID: job.jobUUID,
       product,

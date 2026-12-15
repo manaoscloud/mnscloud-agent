@@ -541,6 +541,12 @@ mod tests {
             &untrusted_root,
             &policy(Some("CN=MNSCloud"), vec![pin.clone()])
         ));
+        // An empty registry SignerSubject is intentionally not a subject pin; the
+        // compiled thumbprint pin remains sufficient for the provisional signer.
+        assert!(accepts_signature(
+            &untrusted_root,
+            &policy(Some(""), vec![pin.clone()])
+        ));
         assert!(!accepts_signature(
             &untrusted_root,
             &policy(Some("CN=MNSCloud"), vec![])

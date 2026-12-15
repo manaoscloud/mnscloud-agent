@@ -232,7 +232,7 @@ export async function runWindowsUpdateApply(params: Record<string, unknown>, tim
   try {
     const result = await runPipe("agent.update.apply", validated, timeoutMs, pipe);
     if (result.code !== 0) {
-      throw new Error(`Windows helper refused the update: ${result.stderr || result.stdout}`);
+      throw new Error(result.stderr || result.stdout || "Windows helper rejected the update");
     }
     return result;
   } finally {

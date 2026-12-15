@@ -279,7 +279,10 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
 }
 
 fn signature_policy() -> crate::SignaturePolicy {
-    let compiled_subject = option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned);
+    let compiled_subject = option_env!("MNSCLOUD_SIGNER_SUBJECT")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let compiled_thumbprints =
         crate::parse_thumbprints(option_env!("MNSCLOUD_SIGNER_THUMBPRINTS").unwrap_or(""));
     let key_name = wide(POLICY_KEY);
@@ -869,16 +872,24 @@ fn collect_child(child: &mut Child, timeout: u64) -> std::io::Result<(bool, Stri
 }
 
 fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
-    let fail = |message: &str| PipeResponse {
-        v: 1,
-        request_id: request_id.into(),
-        code: 2,
-        stdout: String::new(),
-        stderr: message.into(),
+    let fail = |message: &str| {
+        log_update_failure(message);
+        PipeResponse {
+            v: 1,
+            request_id: request_id.into(),
+            code: 2,
+            stdout: String::new(),
+            stderr: message.into(),
+        }
     };
     let Some(object) = params.as_object() else {
         return fail("params must be object");
     };
+    if object.len() != 3 || !object.keys().all(|key| {
+        matches!(key.as_str(), "msiPath" | "sha256" | "version")
+    }) {
+        return fail("unexpected update parameter");
+    }
     let (Some(path), Some(hash), Some(version)) = (
         object.get("msiPath").and_then(|v| v.as_str()),
         object.get("sha256").and_then(|v| v.as_str()),
@@ -950,9 +961,9 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         return fail("cannot stage MSI");
     }
     let policy = signature_policy();
-    if !verify_authenticode(&destination, &policy) {
+    if let Err(reason) = verify_authenticode(&destination, &policy) {
         restore();
-        return fail("MSI signature verification failed");
+        return fail(reason);
     }
     let state = crate::UpdateState {
         pending: true,
@@ -980,17 +991,27 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         .is_ok();
     if !launched {
         restore();
+        return fail("cannot launch msiexec");
     }
     PipeResponse {
         v: 1,
         request_id: request_id.into(),
-        code: if launched { 0 } else { 1 },
+        code: 0,
         stdout: String::new(),
-        stderr: if launched {
-            String::new()
-        } else {
-            "cannot launch msiexec".into()
-        },
+        stderr: String::new(),
+    }
+}
+
+fn log_update_failure(message: &str) {
+    let log_dir = Path::new(r"C:\ProgramData\MNSCloud\Agent\logs");
+    let _ = fs::create_dir_all(log_dir);
+    if let Ok(mut log) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("agent.log"))
+    {
+        use std::io::Write;
+        let _ = writeln!(log, "Windows update apply failed. reason={message}");
     }
 }
 
@@ -1490,15 +1511,28 @@ fn rotate_log(path: &Path, limit: u64, count: usize) {
     }
 }
 
-fn verify_authenticode(path: &Path, policy: &crate::SignaturePolicy) -> bool {
+fn verify_authenticode(path: &Path, policy: &crate::SignaturePolicy) -> Result<(), &'static str> {
     let script = r#"$s=Get-AuthenticodeSignature -LiteralPath $env:MNSCLOUD_STAGED_MSI; [ordered]@{status=[string]$s.Status;subject=[string]$s.SignerCertificate.Subject;thumbprint=[string]$s.SignerCertificate.Thumbprint}|ConvertTo-Json -Compress"#;
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("MNSCLOUD_STAGED_MSI", path)
         .output();
-    let Ok(output) = output else { return false };
-    let Ok(result) = serde_json::from_slice::<AuthenticodeResult>(&output.stdout) else {
-        return false;
-    };
-    accepts_signature(&result, policy)
+    let output = output.map_err(|_| "could not run Authenticode verification")?;
+    let result = serde_json::from_slice::<AuthenticodeResult>(&output.stdout)
+        .map_err(|_| "Authenticode verification returned invalid output")?;
+    if accepts_signature(&result, policy) {
+        Ok(())
+    } else if result.status == "UnknownError" && !policy.thumbprints.is_empty() {
+        Err("MSI signature rejected: signer thumbprint is not pinned")
+    } else if result.status == "HashMismatch" {
+        Err("MSI signature rejected: Authenticode hash mismatch")
+    } else if result.status == "NotSigned" {
+        Err("MSI signature rejected: MSI is not signed")
+    } else if policy.subject.is_some() && !policy.thumbprints.is_empty() {
+        Err("MSI signature rejected: signer subject or thumbprint does not match policy")
+    } else if policy.subject.is_some() {
+        Err("MSI signature rejected: signer subject does not match policy")
+    } else {
+        Err("MSI signature rejected by policy")
+    }
 }

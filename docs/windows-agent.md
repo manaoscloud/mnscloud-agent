@@ -27,6 +27,12 @@ account Performance Monitor Users and Event Log Readers. Operational service eve
 `MNSCloudAgent` Event Log source; helper diagnostics are in
 `C:\ProgramData\MNSCloud\Agent\logs\agent.log`.
 
+An apply rejection is returned over the helper pipe with a specific reason and is written to
+`agent.log` as `Windows update apply failed.`. The Agent includes the job UUID, target version, and
+the same reason in its warning log and sends that reason to the job `/fail` endpoint. An empty
+`SignerSubject` registry value is treated as unset; a pinned signer thumbprint is sufficient for
+the provisional certificate's `UnknownError` Authenticode status.
+
 Updates download the tagged MSI and `SHA256SUMS`, verify SHA-256, then pass the candidate to the
 native helper. The helper validates the candidate through a non-reparse file handle, requires a
 matching Authenticode signer subject when policy is enabled, and stages it under the protected
