@@ -4,7 +4,7 @@
 use crate::{
     accepts_signature, authorized_token_sid, backoff, expected_agent_path, parse_config,
     parse_request, valid_sha256, valid_version, validate_script, virtual_service_sid,
-    AuthenticodeResult, PipeResponse, MAX_OUTPUT,
+    AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT,
 };
 use std::ffi::{c_void, OsStr};
 use std::fs::{self, OpenOptions};
@@ -17,14 +17,19 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, HANDLE,
+    INVALID_HANDLE_VALUE,
+};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
-    ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    CreateFileW, MoveFileExW, ReadFile, WriteFile, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_WRITE, FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING,
+    PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
@@ -32,6 +37,10 @@ use windows::Win32::System::EventLog::{
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
+    KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
@@ -50,6 +59,9 @@ const HELPER_SERVICE: &str = "MNSCloudAgentHelper";
 const CONFIG: &str = r"C:\ProgramData\MNSCloud\Agent\agent.conf";
 const PIPE: &str = r"\\.\pipe\mnscloud-agent-helper";
 const UPDATE_ROOT: &str = r"C:\ProgramData\MNSCloud\Agent\updates";
+const INSTALL_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Install";
+const INSTALL_JSON: &str = r"C:\ProgramData\MNSCloud\Agent\install.json";
+const INSTALL_JSON_TMP: &str = r"C:\ProgramData\MNSCloud\Agent\install.json.tmp";
 
 pub fn run() {
     match std::env::args().nth(1).as_deref() {
@@ -102,6 +114,7 @@ fn service_main(helper: bool) {
         0,
     );
     if helper {
+        materialize_install_json();
         helper_loop(&stopped);
     } else {
         agent_loop(&stopped);
@@ -118,6 +131,221 @@ fn service_main(helper: bool) {
         ServiceControlAccept::empty(),
         0,
     );
+}
+
+fn materialize_install_json() {
+    let key_name = wide(INSTALL_KEY);
+    let mut key = HKEY::default();
+    let result = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(key_name.as_ptr()),
+            0,
+            KEY_READ | KEY_SET_VALUE,
+            &mut key,
+        )
+    };
+    if result == ERROR_FILE_NOT_FOUND {
+        return;
+    }
+    if result != ERROR_SUCCESS {
+        log_install_error("registry key open failed");
+        return;
+    }
+
+    let api_base = match read_registry_string(key, "ApiBase") {
+        Ok(value) if value.as_deref().is_some_and(|value| !value.is_empty()) => value,
+        Ok(_) => {
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+            return;
+        }
+        Err(()) => {
+            unsafe {
+                let _ = RegCloseKey(key);
+            }
+            log_install_error("registry ApiBase read failed");
+            return;
+        }
+    };
+    let values = [
+        ("EnrollmentToken", 1),
+        ("InstallLabel", 2),
+        ("Proxy", 3),
+        ("NoProxy", 4),
+        ("RequireSignature", 5),
+    ];
+    let mut strings: [Option<String>; 6] = Default::default();
+    let mut failed = false;
+    for (name, index) in values {
+        match read_registry_string(key, name) {
+            Ok(value) => strings[index] = value,
+            Err(()) => failed = true,
+        }
+    }
+    if failed {
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        log_install_error("registry value read failed");
+        return;
+    }
+
+    let install_values = InstallValues {
+        api_base,
+        enrollment_token: strings[1].clone(),
+        install_label: strings[2].clone(),
+        proxy: strings[3].clone(),
+        no_proxy: strings[4].clone(),
+        require_signature: strings[5].clone(),
+    };
+    let token_present = install_values
+        .enrollment_token
+        .as_deref()
+        .is_some_and(|value| !value.is_empty());
+    let should_write = !Path::new(INSTALL_JSON).exists() || token_present;
+    let write_ok = !should_write || write_install_json(&install_values);
+    if !write_ok {
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        log_install_error("install configuration write failed");
+        return;
+    }
+    let delete_result = unsafe {
+        RegDeleteValueW(key, PCWSTR(wide("EnrollmentToken").as_ptr()))
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    if delete_result != ERROR_SUCCESS && delete_result != ERROR_FILE_NOT_FOUND {
+        log_install_error("enrollment token cleanup failed");
+    }
+}
+
+fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
+    let value_name = wide(name);
+    let mut kind = 0_u32;
+    let mut size = 0_u32;
+    let result = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(value_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
+    if result == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if result != ERROR_SUCCESS || (kind != REG_SZ.0 && kind != REG_EXPAND_SZ.0) {
+        return Err(());
+    }
+    let mut bytes = vec![0_u8; size as usize];
+    let result = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(value_name.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(bytes.as_mut_ptr()),
+            Some(&mut size),
+        )
+    };
+    if result != ERROR_SUCCESS || size % 2 != 0 {
+        return Err(());
+    }
+    bytes.truncate(size as usize);
+    let values = bytes
+        .chunks(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|value| *value != 0)
+        .collect::<Vec<_>>();
+    String::from_utf16(&values).map(Some).map_err(|_| ())
+}
+
+fn write_install_json(values: &InstallValues) -> bool {
+    let service_sid = virtual_service_sid(AGENT_SERVICE);
+    let sddl = wide(&format!(
+        "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFW;;;{service_sid})"
+    ));
+    let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+    };
+    if converted.is_err() {
+        return false;
+    }
+    let attributes = windows::Win32::Security::SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let temp_name = wide(INSTALL_JSON_TMP);
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(temp_name.as_ptr()),
+            FILE_GENERIC_WRITE,
+            FILE_SHARE_READ,
+            Some(&attributes),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .unwrap_or(INVALID_HANDLE_VALUE);
+    let result = if handle == INVALID_HANDLE_VALUE {
+        false
+    } else {
+        let data = crate::install_json(values).into_bytes();
+        let mut written = 0_u32;
+        let ok = data.len() <= u32::MAX as usize
+            && unsafe { WriteFile(handle, Some(&data), Some(&mut written), None).is_ok() }
+            && written as usize == data.len();
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        if ok {
+            let destination = wide(INSTALL_JSON);
+            unsafe {
+                MoveFileExW(
+                    PCWSTR(temp_name.as_ptr()),
+                    PCWSTR(destination.as_ptr()),
+                    MOVEFILE_REPLACE_EXISTING,
+                )
+                .is_ok()
+            }
+        } else {
+            false
+        }
+    };
+    unsafe {
+        let _ = windows::Win32::Foundation::LocalFree(
+            windows::Win32::Foundation::HLOCAL(descriptor.0),
+        );
+    }
+    result
+}
+
+fn log_install_error(message: &str) {
+    let log_dir = Path::new(r"C:\ProgramData\MNSCloud\Agent\logs");
+    let _ = fs::create_dir_all(log_dir);
+    if let Ok(mut log) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("agent.log"))
+    {
+        use std::io::Write;
+        let _ = writeln!(log, "install bootstrap: {message}");
+    }
 }
 
 fn status(

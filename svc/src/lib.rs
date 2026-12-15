@@ -57,6 +57,35 @@ pub fn parse_config(input: &str) -> AgentConfig {
     config
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstallValues {
+    pub api_base: Option<String>,
+    pub enrollment_token: Option<String>,
+    pub install_label: Option<String>,
+    pub proxy: Option<String>,
+    pub no_proxy: Option<String>,
+    pub require_signature: Option<String>,
+}
+
+pub fn install_json(values: &InstallValues) -> String {
+    let mut object = serde_json::Map::new();
+    let insert = |object: &mut serde_json::Map<String, Value>, key: &str, value: &Option<String>| {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            object.insert(key.into(), Value::String(value.into()));
+        }
+    };
+    insert(&mut object, "apiBase", &values.api_base);
+    insert(&mut object, "enrollmentToken", &values.enrollment_token);
+    insert(&mut object, "installLabel", &values.install_label);
+    insert(&mut object, "proxy", &values.proxy);
+    insert(&mut object, "noProxy", &values.no_proxy);
+    object.insert(
+        "requireSignature".into(),
+        Value::Bool(values.require_signature.as_deref() != Some("0")),
+    );
+    Value::Object(object).to_string()
+}
+
 #[derive(Debug, Deserialize)]
 pub struct PipeRequest {
     pub v: u8,
@@ -275,6 +304,52 @@ mod tests {
         assert!(!config.require_signature);
         assert!(config.require_signature_explicit);
         assert_eq!(config.signer_subject.as_deref(), Some("CN=x"));
+    }
+
+    #[test]
+    fn install_json_serializes_full_values() {
+        let values = InstallValues {
+            api_base: Some("https://api.example".into()),
+            enrollment_token: Some("secret".into()),
+            install_label: Some("office".into()),
+            proxy: Some("http://proxy".into()),
+            no_proxy: Some("localhost".into()),
+            require_signature: Some("1".into()),
+        };
+        assert_eq!(
+            install_json(&values),
+            r#"{"apiBase":"https://api.example","enrollmentToken":"secret","installLabel":"office","proxy":"http://proxy","noProxy":"localhost","requireSignature":true}"#
+        );
+    }
+
+    #[test]
+    fn install_json_omits_empty_token() {
+        let values = InstallValues {
+            api_base: Some("https://api.example".into()),
+            enrollment_token: Some(String::new()),
+            ..InstallValues::default()
+        };
+        assert_eq!(
+            install_json(&values),
+            r#"{"apiBase":"https://api.example","requireSignature":true}"#
+        );
+    }
+
+    #[test]
+    fn install_json_require_signature_zero_is_false() {
+        let values = InstallValues {
+            require_signature: Some("0".into()),
+            ..InstallValues::default()
+        };
+        assert_eq!(install_json(&values), r#"{"requireSignature":false}"#);
+    }
+
+    #[test]
+    fn install_json_missing_require_signature_is_true() {
+        assert_eq!(
+            install_json(&InstallValues::default()),
+            r#"{"requireSignature":true}"#
+        );
     }
 
     #[test]
