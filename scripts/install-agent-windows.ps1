@@ -1,10 +1,4 @@
 param([string]$ApiBase=$env:MNSCLOUD_API_BASE,[string]$EnrollmentToken=$env:MNSCLOUD_AGENT_ENROLLMENT_TOKEN,[string]$InstallLabel=$env:MNSCLOUD_AGENT_INSTALL_LABEL,[string]$Proxy=$env:HTTPS_PROXY,[string]$Version="latest")
-# Source manifest for source-based development packages; production installs use the compiled MSI.
-# Copy-Item -Path "$PSScriptRoot\..\main.ts"
-# Copy-Item -Path "$PSScriptRoot\..\windows-enroll.ts"
-# Copy-Item -Path "$PSScriptRoot\..\windows-update.ts"
-# Copy-Item -Path "$PSScriptRoot\..\windows-privileged.ts"
-# Copy-Item -Path "$PSScriptRoot\..\windows\ps\*"
 $ErrorActionPreference="Stop"
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) { throw "Run from an elevated PowerShell session." }
 $root="https://github.com/manaoscloud/mnscloud-agent/releases/download"; $tmp=Join-Path $env:TEMP "mnscloud-agent-install"; New-Item -ItemType Directory -Force $tmp | Out-Null

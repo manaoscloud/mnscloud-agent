@@ -817,6 +817,8 @@ main() {
   run "mkdir -p '${install_dir}' '${config_dir}' '${data_dir}' '${logs_dir}' /var/lib/mnscloud/files /etc/nginx/mnscloud/theme-domains /var/www/certbot"
   run "cp '${AGENT_SOURCE_DIR}/main.ts' '${install_dir}/main.ts'"
   run "cp '${AGENT_SOURCE_DIR}/windows-privileged.ts' '${install_dir}/windows-privileged.ts'"
+  run "cp '${AGENT_SOURCE_DIR}/windows-enroll.ts' '${install_dir}/windows-enroll.ts'"
+  run "cp '${AGENT_SOURCE_DIR}/windows-update.ts' '${install_dir}/windows-update.ts'"
   run "install -m 0755 '${AGENT_SOURCE_DIR}/filesystem-transfer.py' '${install_dir}/filesystem-transfer.py'"
   run "cp '${AGENT_SOURCE_DIR}/host-resources.ts' '${install_dir}/host-resources.ts'"
   run "cp '${AGENT_SOURCE_DIR}/bounded-io.ts' '${install_dir}/bounded-io.ts'"

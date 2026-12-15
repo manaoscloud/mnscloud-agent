@@ -9,7 +9,6 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 plans = [
     ("Linux", "install-agent.sh", r"cp '\$\{AGENT_SOURCE_DIR\}/([^']+\.(?:ts|jsonc))'"),
-    ("Windows", "install-agent-windows.ps1", r'Copy-Item -Path "\$PSScriptRoot\\\.\.\\([^"\\]+\.(?:ts|jsonc))"'),
     ("macOS", "install-agent-macos.sh", r"cp '\$\{AGENT_SOURCE_DIR\}/([^']+\.(?:ts|jsonc))'"),
 ]
 for platform, installer, pattern in plans:
@@ -21,9 +20,11 @@ for platform, installer, pattern in plans:
         subprocess.run(["deno", "check", str(Path(temporary) / "main.ts")], check=True)
     print(f"{platform}: installed runtime dependency closure verified")
 
-windows_installer = (root / "scripts/install-agent-windows.ps1").read_text()
-assert 'Copy-Item -Path "$PSScriptRoot\\..\\windows-privileged.ts"' in windows_installer
-assert 'Copy-Item -Path "$PSScriptRoot\\..\\windows\\ps\\*"' in windows_installer
+# Windows ships a `deno compile` binary inside the MSI: the compiler follows main.ts imports, and
+# the privileged PowerShell scripts must be embedded with --include.
+build = (root / "scripts/build-windows.ps1").read_text()
+assert "deno compile" in build and "--include windows/ps" in build and "main.ts" in build
+subprocess.run(["deno", "check", str(root / "main.ts")], check=True)
 assert (root / "windows/ps/manifest.json").exists()
 assert list((root / "windows/ps").glob("*.ps1")), "Windows privileged scripts not found"
 print("Windows: privileged runtime module and PowerShell package are included")
