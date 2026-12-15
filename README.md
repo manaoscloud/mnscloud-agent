@@ -8,8 +8,8 @@ replacement of a compatible runtime; verify the other host services before choos
 Standalone native MNSCloud Agent.
 
 The Agent runs as a native service and communicates with the MNSCloud API through outbound HTTPS.
-Linux hosts use `systemd`; Windows hosts currently use a PowerShell-backed service wrapper; Macs
-use a launchd daemon. There is a single runtime: the Agent only runs work allowed by local capabilities
+Linux hosts use `systemd`; Windows hosts currently use a PowerShell-backed service wrapper; Macs use
+a launchd daemon. There is a single runtime: the Agent only runs work allowed by local capabilities
 declared in `agent.conf`, API assignments, and typed jobs.
 
 PABX diagnostics are typed read-only jobs, never browser-provided shell commands. The
