@@ -54,13 +54,13 @@ try {
   $agentExe = Join-Path $Dist "mnscloud-agent.exe"
   $svcExe = Join-Path $Dist "mnscloud-agent-svc.exe"
   $msi = Join-Path $Dist "mnscloud-agent-$Version-windows-x64.msi"
-  # Reads are bounded by the OS ACLs of the unprivileged NT SERVICE\MNSCloudAgent account (shared
-  # code probes optional Linux paths); writes stay limited to the state and temp directories.
+  # Deno cannot open Windows device paths without --allow-all. The Agent therefore invokes the
+  # native service client, with --allow-run restricted to its exact installed MSI path.
   Invoke-Native "deno compile" {
     deno compile --target x86_64-pc-windows-msvc --allow-net --allow-env --allow-sys `
-      --allow-read="C:\ProgramData\MNSCloud,\\.\pipe\mnscloud-agent-helper" `
-      --allow-write="C:\ProgramData\MNSCloud,$env:TEMP,\\.\pipe\mnscloud-agent-helper" `
-      --allow-run="powershell.exe,msiexec.exe" `
+      --allow-read="C:\ProgramData\MNSCloud" `
+      --allow-write="C:\ProgramData\MNSCloud,$env:TEMP" `
+      --allow-run="powershell.exe,msiexec.exe,C:\Program Files\MNSCloud\Agent\mnscloud-agent-svc.exe" `
       --include windows/ps --output $agentExe main.ts
   }
   if ($env:SIGNER_SUBJECT) { $env:MNSCLOUD_SIGNER_SUBJECT = $env:SIGNER_SUBJECT }

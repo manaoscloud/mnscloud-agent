@@ -24,8 +24,7 @@ for platform, installer, pattern in plans:
 # the privileged PowerShell scripts must be embedded with --include.
 build = (root / "scripts/build-windows.ps1").read_text()
 assert "deno compile" in build and "--include windows/ps" in build and "main.ts" in build
-assert '--allow-read="C:\\ProgramData\\MNSCloud,\\\\.\\pipe\\mnscloud-agent-helper"' in build
-assert '--allow-write="C:\\ProgramData\\MNSCloud,$env:TEMP,\\\\.\\pipe\\mnscloud-agent-helper"' in build
+assert '--allow-run="powershell.exe,msiexec.exe,C:\\Program Files\\MNSCloud\\Agent\\mnscloud-agent-svc.exe"' in build
 subprocess.run(["deno", "check", str(root / "main.ts")], check=True)
 assert (root / "windows/ps/manifest.json").exists()
 assert list((root / "windows/ps").glob("*.ps1")), "Windows privileged scripts not found"

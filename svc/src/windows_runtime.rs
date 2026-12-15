@@ -20,8 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS,
+    HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::Authorization::{
@@ -48,7 +48,7 @@ use windows::Win32::System::EventLog::{
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
@@ -78,6 +78,12 @@ const INSTALL_JSON: &str = r"C:\ProgramData\MNSCloud\Agent\install.json";
 pub fn run() {
     match std::env::args().nth(1).as_deref() {
         Some("version") => println!("{}", env!("MNSCLOUD_VERSION")),
+        Some("helper-call") => {
+            if let Err(error) = helper_call() {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
         Some("agent") => service_dispatcher::start(AGENT_SERVICE, agent_service_main)
             .expect("start agent service"),
         Some("helper") => service_dispatcher::start(HELPER_SERVICE, helper_service_main)
@@ -87,6 +93,61 @@ pub fn run() {
             std::process::exit(2);
         }
     }
+}
+
+fn helper_call() -> Result<(), String> {
+    let mut request = Vec::new();
+    std::io::stdin()
+        .take(crate::MAX_REQUEST as u64 + 1)
+        .read_to_end(&mut request)
+        .map_err(|error| format!("helper-call stdin failed: {error}"))?;
+    if request.len() > crate::MAX_REQUEST {
+        return Err("helper-call request exceeds 64 KiB".into());
+    }
+    let path = wide(PIPE);
+    let handle = loop {
+        let result = unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()),
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        if result != INVALID_HANDLE_VALUE {
+            break result;
+        }
+        let error = windows::Win32::Foundation::GetLastError();
+        if error != windows::Win32::Foundation::ERROR_PIPE_BUSY {
+            return Err(format!("helper pipe open failed: os error {}", error.0));
+        }
+        if unsafe { WaitNamedPipeW(PCWSTR(path.as_ptr()), 3_000).is_err() } {
+            let error = windows::Win32::Foundation::GetLastError();
+            return Err(format!("helper pipe wait failed: os error {}", error.0));
+        }
+    };
+    let mut pipe = unsafe { std::fs::File::from_raw_handle(handle.0) };
+    pipe.write_all(&request)
+        .map_err(|error| format!("helper pipe write failed: {error}"))?;
+    pipe.flush()
+        .map_err(|error| format!("helper pipe flush failed: {error}"))?;
+    let mut response = Vec::new();
+    pipe.take(crate::MAX_REQUEST as u64 + 1)
+        .read_to_end(&mut response)
+        .map_err(|error| format!("helper pipe read failed: {error}"))?;
+    if response.len() > crate::MAX_REQUEST {
+        return Err("helper pipe response exceeds 64 KiB".into());
+    }
+    let line = response.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    serde_json::from_slice::<crate::PipeResponse>(line)
+        .map_err(|_| "helper pipe returned invalid JSON".to_string())?;
+    std::io::stdout()
+        .write_all(&response)
+        .map_err(|error| format!("helper-call stdout failed: {error}"))?;
+    Ok(())
 }
 
 extern "system" fn agent_service_main(_argc: u32, _argv: *mut *mut u16) {
@@ -764,6 +825,7 @@ fn verify_client(handle: HANDLE) -> bool {
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .unwrap_or_default();
         expected_agent_path(&actual, &install_dir.to_string_lossy())
+            || crate::expected_service_path(&actual, &install_dir.to_string_lossy())
     } else {
         false
     };

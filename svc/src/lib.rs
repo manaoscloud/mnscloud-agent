@@ -96,7 +96,7 @@ pub struct PipeRequest {
     pub request_id: String,
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub struct PipeResponse {
     pub v: u8,
     #[serde(rename = "requestId")]
@@ -310,6 +310,14 @@ pub fn expected_agent_path(actual: &str, install_dir: &str) -> bool {
     canonical_windows_path(actual) == canonical_windows_path(&expected)
 }
 
+pub fn expected_service_path(actual: &str, install_dir: &str) -> bool {
+    let expected = format!(
+        r"{}\mnscloud-agent-svc.exe",
+        install_dir.trim_end_matches(['\\', '/'])
+    );
+    canonical_windows_path(actual) == canonical_windows_path(&expected)
+}
+
 pub fn authorized_token_sid(sid: &str, service_sid: &str) -> bool {
     sid.eq_ignore_ascii_case(service_sid) || sid.eq_ignore_ascii_case("S-1-5-18")
 }
@@ -485,6 +493,14 @@ mod tests {
     fn client_identity_comparisons_are_case_insensitive() {
         assert!(expected_agent_path(
             r"C:\Program Files\MNSCloud\Agent\MNSCLOUD-AGENT.EXE",
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+        assert!(expected_service_path(
+            r"C:\Program Files\MNSCloud\Agent\MNSCLOUD-AGENT-SVC.EXE",
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+        assert!(!expected_service_path(
+            r"C:\Program Files\MNSCloud\Agent\other.exe",
             r"C:\Program Files\MNSCloud\Agent"
         ));
         assert!(authorized_token_sid("s-1-5-18", "S-1-5-80-1-2-3-4-5"));

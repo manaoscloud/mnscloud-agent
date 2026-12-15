@@ -636,7 +636,7 @@ async function loadKeyValueEnv(path: string): Promise<Record<string, string>> {
     }
     return values;
   } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return {};
+    if (error instanceof Deno.errors.NotFound || error instanceof Deno.errors.NotCapable) return {};
     throw error;
   }
 }

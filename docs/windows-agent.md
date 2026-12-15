@@ -51,8 +51,11 @@ a warning when the release certificate is not configured.
 
 Troubleshooting: check both service states, the `MNSCloudAgent` Event Viewer source, `health.json`,
 and `agent.log`; confirm outbound HTTPS, the machine trust chain, and that the configured signer is
-allowed by policy. The Agent opens the Win32 helper pipe directly (a filesystem stat is not a valid
-pipe readiness check), and reports the underlying OS error if that open is denied or unavailable.
+allowed by policy. The Agent invokes the installed `mnscloud-agent-svc.exe helper-call` client for
+every privileged operation. Deno cannot open a Windows named pipe without the unsafe `--allow-all`
+permission, so the compiled Agent grants `--allow-run` only to that exact installed service path.
+The native client waits briefly for a busy helper pipe, forwards one framed request, and reports the
+underlying OS error if the pipe is denied or unavailable.
 The helper resolves the `NT SERVICE\MNSCloudAgent` SID at runtime for its pipe ACL and still checks
 the connecting process path and token SID. Windows remains preview until a signed release is
 verified on real hosts.

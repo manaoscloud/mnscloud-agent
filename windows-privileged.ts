@@ -1,5 +1,3 @@
-import { byteBudget } from "./bounded-io.ts";
-
 export type WindowsPrivilegedId =
   | "windows-update-install"
   | "windows-update-search"
@@ -24,8 +22,7 @@ type ManifestEntry = {
 };
 type Manifest = { scripts: ManifestEntry[] };
 
-const PIPE_PATH = "\\\\.\\pipe\\mnscloud-agent-helper";
-const MAX_LINE_BYTES = 1024 * 1024;
+const HELPER_CLIENT_EXE = "mnscloud-agent-svc.exe";
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES = 512 * 1024;
 
@@ -102,74 +99,63 @@ export function windowsPrivilegedManifest(): Manifest {
   return loadManifest();
 }
 
-type Pipe = {
-  readable: ReadableStream<Uint8Array>;
-  writable: WritableStream<Uint8Array>;
-  close?: () => void;
-};
-let testPipe: ((path: string) => Promise<Pipe | null>) | null = null;
-export function setWindowsPrivilegedPipeForTest(factory: typeof testPipe) {
-  testPipe = factory;
+type CommandResult = { code: number; stdout: string; stderr: string };
+type CommandRunner = (
+  executable: string,
+  input: string,
+  timeoutMs: number,
+) => Promise<CommandResult>;
+let testCommandRunner: CommandRunner | null = null;
+export function setWindowsPrivilegedCommandForTest(runner: CommandRunner | null) {
+  testCommandRunner = runner;
 }
 
-async function openPipe(): Promise<Pipe | null> {
-  if (testPipe) return await testPipe(PIPE_PATH);
-  if (Deno.build.os !== "windows") return null;
+function helperExecutable(): string {
+  return Deno.execPath().replace(/[^\\/]+$/, HELPER_CLIENT_EXE);
+}
+
+async function runHelperCommand(
+  id: string,
+  params: Record<string, unknown>,
+  timeoutMs: number,
+  requestId: string,
+): Promise<CommandResult> {
+  const request = JSON.stringify({ v: 1, id, params, requestId }) + "\n";
+  if (testCommandRunner) return await testCommandRunner(helperExecutable(), request, timeoutMs);
+  if (Deno.build.os !== "windows") throw new Error("Windows helper service is not available");
+  const command = new Deno.Command(helperExecutable(), {
+    args: ["helper-call"],
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  const timer = setTimeout(() => command.kill("SIGTERM"), timeoutMs);
   try {
-    const conn = await Deno.open(PIPE_PATH, { read: true, write: true });
-    return {
-      readable: conn.readable,
-      writable: conn.writable,
-      close: () => conn.close(),
-    };
-  } catch (error) {
-    const details = error instanceof Error ? error.message : String(error);
-    const code = typeof error === "object" && error !== null && "code" in error
-      ? String((error as { code?: unknown }).code ?? "")
-      : "";
-    throw new Error(
-      `Windows helper pipe unavailable: ${code ? `os error ${code} ` : ""}${details}`,
-    );
-  }
-}
-
-async function readLine(stream: ReadableStream<Uint8Array>, timeoutMs: number): Promise<string> {
-  const bounded = stream.pipeThrough(byteBudget(MAX_LINE_BYTES));
-  const reader = bounded.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  const deadline = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error("Windows privileged helper timed out")), timeoutMs)
-  );
-  const operation = (async () => {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-      const end = text.indexOf("\n");
-      if (end >= 0) return text.slice(0, end).replace(/\r$/, "");
-      if (text.length > MAX_LINE_BYTES) throw new Error("Helper response exceeded its byte budget");
+    const writer = command.stdin.getWriter();
+    await writer.write(new TextEncoder().encode(request));
+    await writer.close();
+    const output = await command.output();
+    const decoder = new TextDecoder();
+    const stdout = decoder.decode(output.stdout);
+    const stderr = decoder.decode(output.stderr).trim();
+    if (!output.success && stderr) {
+      throw new Error(`Windows helper pipe unavailable: ${stderr}`);
     }
-    throw new Error("Helper closed without a response");
-  })();
-  try {
-    return await Promise.race([operation, deadline]);
+    return { code: output.code, stdout, stderr };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Windows helper pipe unavailable:")) {
+      throw error;
+    }
+    const details = error instanceof Error ? error.message : String(error);
+    throw new Error(`Windows helper pipe unavailable: ${details}`);
   } finally {
-    await reader.cancel().catch(() => undefined);
+    clearTimeout(timer);
   }
 }
 
-async function runPipe(id: string, params: Record<string, unknown>, timeoutMs: number, pipe: Pipe) {
-  const requestId = crypto.randomUUID();
-  const writer = pipe.writable.getWriter();
-  try {
-    await writer.write(
-      new TextEncoder().encode(JSON.stringify({ v: 1, id, params, requestId }) + "\n"),
-    );
-  } finally {
-    writer.releaseLock();
-  }
-  const raw = JSON.parse(await readLine(pipe.readable, timeoutMs)) as Record<string, unknown>;
+function parseHelperResponse(result: CommandResult, requestId: string) {
+  const line = result.stdout.split(/\r?\n/, 1)[0];
+  const raw = JSON.parse(line) as Record<string, unknown>;
   if (raw.v !== 1 || raw.requestId !== requestId) {
     throw new Error("Invalid helper response framing");
   }
@@ -190,15 +176,9 @@ export async function runWindowsPrivileged(
   timeoutMs: number,
 ) {
   validateWindowsPrivilegedRequest(id, params);
-  const pipe = await openPipe();
-  if (pipe) {
-    try {
-      return await runPipe(id, params, timeoutMs, pipe);
-    } finally {
-      pipe.close?.();
-    }
-  }
-  throw new Error("Windows helper service is not available");
+  const requestId = crypto.randomUUID();
+  const result = await runHelperCommand(id, params, timeoutMs, requestId);
+  return parseHelperResponse(result, requestId);
 }
 
 export function validateWindowsUpdateApply(params: unknown): {
@@ -232,15 +212,11 @@ export function validateWindowsUpdateApply(params: unknown): {
 
 export async function runWindowsUpdateApply(params: Record<string, unknown>, timeoutMs: number) {
   const validated = validateWindowsUpdateApply(params);
-  const pipe = await openPipe();
-  if (!pipe) throw new Error("Windows helper service is not available");
-  try {
-    const result = await runPipe("agent.update.apply", validated, timeoutMs, pipe);
-    if (result.code !== 0) {
-      throw new Error(result.stderr || result.stdout || "Windows helper rejected the update");
-    }
-    return result;
-  } finally {
-    pipe.close?.();
+  const requestId = crypto.randomUUID();
+  const result = await runHelperCommand("agent.update.apply", validated, timeoutMs, requestId);
+  const response = parseHelperResponse(result, requestId);
+  if (response.code !== 0) {
+    throw new Error(response.stderr || response.stdout || "Windows helper rejected the update");
   }
+  return response;
 }
