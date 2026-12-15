@@ -9,6 +9,10 @@ usage() {
   cat <<'EOF'
 Usage: release-agent.sh --verify-release-candidate <directory>
        release-agent.sh --promote-release-candidate <directory>
+
+When promoting, WINDOWS_ARTIFACT_DIR may point at a downloaded CI artifact containing the MSI
+and SHA256SUMS. The artifact is attached to the GitHub Release and its MSI digest is recorded in
+releases/manifest.json.
 EOF
 }
 
@@ -74,10 +78,11 @@ PY
   printf '[%s] release tag %s already promotes this candidate.\n' "$PRODUCT" "$tag"
 else
   git switch --detach "$source_sha"
-  RELEASE_VERSION="$version" SOURCE_SHA="$source_sha" python3 - <<'PY'
+  RELEASE_VERSION="$version" SOURCE_SHA="$source_sha" WINDOWS_ARTIFACT_DIR="${WINDOWS_ARTIFACT_DIR:-}" python3 - <<'PY'
 import datetime
 import json
 import os
+from pathlib import Path
 
 with open('releases/manifest.json', encoding='utf-8') as handle:
     manifest = json.load(handle)
@@ -90,6 +95,22 @@ stable.update({
     'autoUpdate': stable.get('autoUpdate', False),
     'sourceSha': os.environ['SOURCE_SHA'],
 })
+artifact_dir = os.environ.get('WINDOWS_ARTIFACT_DIR', '')
+if artifact_dir:
+    root = Path(artifact_dir)
+    msi = root / f"mnscloud-agent-{os.environ['RELEASE_VERSION']}-windows-x64.msi"
+    sums = root / 'SHA256SUMS'
+    if not msi.is_file() or not sums.is_file():
+        raise SystemExit('Windows release artifact is incomplete.')
+    digest = None
+    for line in sums.read_text(encoding='utf-8').splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and Path(fields[-1]).name == msi.name:
+            digest = fields[0].lower()
+            break
+    if not digest or len(digest) != 64:
+        raise SystemExit('Windows MSI digest is missing from SHA256SUMS.')
+    stable['artifacts'] = {'windows-x64': {'file': msi.name, 'sha256': digest}}
 with open('VERSION', 'w', encoding='utf-8') as handle:
     handle.write(f"{os.environ['RELEASE_VERSION']}\n")
 with open('releases/manifest.json', 'w', encoding='utf-8') as handle:
@@ -108,7 +129,14 @@ fi
 
 if [[ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
   if ! gh release view "$tag" >/dev/null 2>&1; then
-    gh release create "$tag" --title "${PRODUCT} ${tag}" --generate-notes
+    notes_args=(--generate-notes)
+    if [[ -n "${WINDOWS_ARTIFACT_DIR:-}" ]] && [[ -z "${SIGN_PFX_BASE64:-}" || -z "${SIGN_PFX_PASSWORD:-}" ]]; then
+      notes_args+=(--notes 'Windows preview build (unsigned).')
+    fi
+    gh release create "$tag" --title "${PRODUCT} ${tag}" "${notes_args[@]}"
+  fi
+  if [[ -n "${WINDOWS_ARTIFACT_DIR:-}" ]]; then
+    gh release upload "$tag" "$WINDOWS_ARTIFACT_DIR/mnscloud-agent-${version}-windows-x64.msi" "$WINDOWS_ARTIFACT_DIR/SHA256SUMS" --clobber
   fi
 fi
 printf '[%s] release promoted: %s\n' "$PRODUCT" "$tag"
