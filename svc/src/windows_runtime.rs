@@ -1376,7 +1376,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 state.previous_sha256.as_deref().is_some_and(|expected| {
                                     hash_staged_file(&previous)
                                         .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-                                        && verify_authenticode(&previous, &policy)
+                                        && verify_authenticode(&previous, &policy).is_ok()
                                 });
                             if verified {
                                 let result = Command::new("msiexec.exe")
