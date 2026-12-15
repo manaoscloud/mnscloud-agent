@@ -120,14 +120,14 @@ fn helper_call() -> Result<(), String> {
         match result {
             Ok(handle) => break handle,
             Err(_) => {
-                let error = windows::Win32::Foundation::GetLastError();
+                let error = unsafe { windows::Win32::Foundation::GetLastError() };
                 if error != windows::Win32::Foundation::ERROR_PIPE_BUSY {
                     return Err(format!("helper pipe open failed: os error {}", error.0));
                 }
             }
         }
         if !unsafe { WaitNamedPipeW(PCWSTR(path.as_ptr()), 3_000).as_bool() } {
-            let error = windows::Win32::Foundation::GetLastError();
+            let error = unsafe { windows::Win32::Foundation::GetLastError() };
             return Err(format!("helper pipe wait failed: os error {}", error.0));
         }
     };
