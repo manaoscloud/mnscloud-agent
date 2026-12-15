@@ -19,15 +19,18 @@ $mockErr = Join-Path $env:RUNNER_TEMP 'mnscloud-windows-mock-api.err'
 Copy-Item (Join-Path $PSScriptRoot 'windows-mock-api.ts') $mock -Force
 $mockProcess = Start-Process deno -ArgumentList @('run', '--allow-net', '--allow-write', $mock, $mockLog) -RedirectStandardOutput $mockOut -RedirectStandardError $mockErr -PassThru
 try {
-  Wait-Until { Test-Path $mockOut -and (Get-Content $mockOut -Raw) -match 'http://127\.0\.0\.1:\d+' } 30
+  Wait-Until { (Test-Path $mockOut) -and (Get-Content $mockOut -Raw) -match 'http://127\.0\.0\.1:\d+' } 30
   $ApiBase = if ($ApiBase) { $ApiBase } else { ([regex]::Match((Get-Content $mockOut -Raw), 'http://127\.0\.0\.1:\d+')).Value }
-  $installArgs = @('/i', $MsiPath, '/qn', '/norestart', "APIBASE=$ApiBase", 'ENROLLMENTTOKEN=test-value', 'INSTALLLABEL=ci-windows')
-  Start-Process msiexec.exe -ArgumentList $installArgs -Wait -NoNewWindow
+  $msiLog = Join-Path $env:RUNNER_TEMP 'mnscloud-msi-install.log'
+  $installArgs = @('/i', $MsiPath, '/qn', '/norestart', '/l*v', $msiLog, "APIBASE=$ApiBase", 'ENROLLMENTTOKEN=test-value', 'INSTALLLABEL=ci-windows')
+  $install = Start-Process msiexec.exe -ArgumentList $installArgs -Wait -NoNewWindow -PassThru
+  Assert-True ($install.ExitCode -eq 0) "msiexec install failed with $($install.ExitCode)."
+  Wait-Until { (Get-Service MNSCloudAgent).Status -eq 'Running' -and (Get-Service MNSCloudAgentHelper).Status -eq 'Running' } 60
   Assert-True ((Get-Service MNSCloudAgent).Status -eq 'Running') 'MNSCloudAgent is not running.'
   Assert-True ((Get-Service MNSCloudAgentHelper).Status -eq 'Running') 'MNSCloudAgentHelper is not running.'
   $agentSvc = Get-CimInstance Win32_Service -Filter "Name='MNSCloudAgent'"
   Assert-True ($agentSvc.StartName -eq 'NT SERVICE\MNSCloudAgent') 'Agent service account is incorrect.'
-  Wait-Until { Test-Path $mockLog -and ((Get-Content $mockLog -Raw) -match '/agent/enroll') } 60
+  Wait-Until { (Test-Path $mockLog) -and ((Get-Content $mockLog -Raw) -match '/agent/enroll') } 60
   Wait-Until { (Get-Content $mockLog -Raw) -match '/agent/heartbeat' } 90
   $requests = Get-Content $mockLog -Raw | ConvertFrom-Json
   $enroll = @($requests | Where-Object path -like '*/agent/enroll')
@@ -44,6 +47,14 @@ try {
   Wait-Until { Test-Path '\\.\pipe\mnscloud-agent-helper' } 30
   # Full update/rollback requires the native test-only health_timeout_seconds setting and an
   # authorized helper client. Those are intentionally not emulated by this PowerShell harness.
+} catch {
+  Write-Host "::group::Diagnostics"
+  if ($msiLog -and (Test-Path $msiLog)) { Get-Content $msiLog | Select-String -Pattern 'Return value 3|Error |error ' -Context 3,3 | Select-Object -First 40 | ForEach-Object { $_.ToString() } }
+  foreach ($f in @($mockErr, 'C:\ProgramData\MNSCloud\Agent\logs\agent.log')) { if (Test-Path $f) { Write-Host "--- $f"; Get-Content $f -Tail 80 } }
+  Get-Service MNSCloudAgent, MNSCloudAgentHelper -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String | Write-Host
+  Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue | Select-Object -First 20 | Format-List TimeCreated, Id, Message | Out-String | Write-Host
+  Write-Host "::endgroup::"
+  throw
 } finally {
   $product = Get-CimInstance Win32_Product -Filter "Name='MNSCloud Agent'" -ErrorAction SilentlyContinue
   if ($product) { Start-Process msiexec.exe -ArgumentList @('/x', $product.IdentifyingNumber, '/qn', '/norestart') -Wait -NoNewWindow }
