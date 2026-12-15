@@ -647,7 +647,7 @@ fn agent_service_sid() -> Option<String> {
         let _ = LookupAccountNameW(
             PCWSTR::null(),
             PCWSTR(account.as_ptr()),
-            None,
+            windows::Win32::Security::PSID::default(),
             &mut sid_size,
             PWSTR::null(),
             &mut domain_size,
@@ -664,7 +664,7 @@ fn agent_service_sid() -> Option<String> {
         LookupAccountNameW(
             PCWSTR::null(),
             PCWSTR(account.as_ptr()),
-            Some(sid_ptr),
+            sid_ptr,
             &mut sid_size,
             PWSTR(domain.as_mut_ptr()),
             &mut domain_size,
