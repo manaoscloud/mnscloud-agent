@@ -1,0 +1,1 @@
+$ErrorActionPreference='Stop'; if((Get-Content -Raw $env:MNSCLOUD_PS_PARAMS|ConvertFrom-Json).confirm -ne $true){throw 'Invalid confirm'}; Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True

@@ -1,0 +1,1 @@
+$ErrorActionPreference='Stop'; $p=Get-Content -Raw $env:MNSCLOUD_PS_PARAMS|ConvertFrom-Json; if($p.collection -notmatch '^crowdsecurity/[a-z0-9._-]{1,64}$'){throw 'Invalid collection'}; if(-not(Get-Command cscli -ErrorAction SilentlyContinue)){throw 'cscli not found'}; cscli collections install $p.collection

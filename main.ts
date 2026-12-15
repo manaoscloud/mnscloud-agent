@@ -173,6 +173,7 @@ import {
   parseMaterial,
   udpTransport,
 } from "./network-device.ts";
+import { runWindowsPrivileged } from "./windows-privileged.ts";
 import {
   byteBudget,
   captureCommand,
@@ -6528,7 +6529,27 @@ async function runPowerShellInstallStep(
   timeoutMs: number,
   allowFailure = false,
 ) {
-  const result = await runPowerShell(script, timeoutMs);
+  let result;
+  if (IS_WINDOWS) {
+    const collection = /collections install ([^\s'";]+)/i.exec(script)?.[1];
+    const id = collection
+      ? "crowdsec-collection-install"
+      : label === "Enable Windows Firewall profiles"
+      ? "crowdsec-firewall-enable"
+      : label === "Start CrowdSec services"
+      ? "crowdsec-services-start"
+      : label === "Restart CrowdSec services"
+      ? "crowdsec-services-restart"
+      : "crowdsec-install";
+    const params = collection
+      ? { collection }
+      : id === "crowdsec-install"
+      ? { installChocolatey: true }
+      : { confirm: true };
+    result = await runWindowsPrivileged(id, params, timeoutMs);
+  } else {
+    result = await runPowerShell(script, timeoutMs);
+  }
   const step = {
     label,
     code: result.code,
@@ -7068,12 +7089,14 @@ async function collectWindowsCrowdSecSecurityEvents(config: AgentConfig) {
   const cscli = await commandAvailable("cscli");
   if (!cscli) return { alerts: [], decisions: [] };
 
-  const alertsResult = await runPowerShell(
-    "try { cscli alerts list -o json 2>$null } catch { '[]' }",
+  const alertsResult = await runWindowsPrivileged(
+    "crowdsec-events-alerts",
+    { confirm: true },
     config.commandTimeoutMs,
   );
-  const decisionsResult = await runPowerShell(
-    "try { cscli decisions list -o json 2>$null } catch { '[]' }",
+  const decisionsResult = await runWindowsPrivileged(
+    "crowdsec-events-decisions",
+    { confirm: true },
     config.commandTimeoutMs,
   );
 
@@ -7300,6 +7323,7 @@ async function executeCyberSecurityPatchSimulate(
     encode: encodePowerShell,
     manager: hostPackageManager,
     hasCommand: async (name) => await findExecutable(name) !== null,
+    windowsPrivileged: (id, params, timeout) => runWindowsPrivileged(id, params, timeout),
   });
   await jsonRequest(config, `/agent/jobs/${job.jobUUID}/complete`, agentToken, agentUUID, {
     jobType: "cyber.security",
@@ -7366,6 +7390,7 @@ async function executeCyberSecurityPatch(
       manager: hostPackageManager,
       rebootRequired: hostRebootRequired,
       hasCommand: async (name) => await findExecutable(name) !== null,
+      windowsPrivileged: (id, params, timeout) => runWindowsPrivileged(id, params, timeout),
     }, progress),
     report,
     PATCH_PROGRESS_HEARTBEAT_MS,
@@ -7390,7 +7415,9 @@ async function executeCyberSecurityPatch(
   });
   if (reboot) {
     const step = rebootStep(IS_WINDOWS);
-    const answer = await runLocalCommand(step.command, step.args, 60_000);
+    const answer = IS_WINDOWS
+      ? await runWindowsPrivileged("windows-reboot", { delaySeconds: 120 }, 60_000)
+      : await runLocalCommand(step.command, step.args, 60_000);
     if (answer.code !== 0) {
       log("warn", "Reboot after the patch could not be scheduled.", {
         jobUUID: job.jobUUID,
@@ -7427,6 +7454,7 @@ function postureDeps(config: AgentConfig): PostureDeps {
     statePath: `${dir}${IS_WINDOWS ? "\\" : "/"}security-antivirus.json`,
     packageManager: hostPackageManager,
     now: () => new Date(),
+    windowsPrivileged: (id, params, timeout) => runWindowsPrivileged(id, params, timeout),
   };
 }
 

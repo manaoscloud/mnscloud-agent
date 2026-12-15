@@ -1,0 +1,88 @@
+{
+  "scripts": [
+    {
+      "id": "windows-update-install",
+      "file": "windows-update-install.ps1",
+      "sha256": "1eba02342cbfd20c3142491325546acc9c58786fd2f351cda97ed59bd26fcffc",
+      "params": { "kbs": { "type": "string[]" } }
+    },
+    {
+      "id": "windows-update-search",
+      "file": "windows-update-search.ps1",
+      "sha256": "a619cf299d3524c6a389b7602229a6041d8917cfd541bdfb08667a3188ae032a",
+      "params": { "kbs": { "type": "string[]" } }
+    },
+    {
+      "id": "windows-posture",
+      "file": "windows-posture.ps1",
+      "sha256": "222b6252f8ada4bf20ab6d39bdf358aadf6f71627990a6c52aaefcea56d22023",
+      "params": {}
+    },
+    {
+      "id": "defender-update",
+      "file": "defender-update.ps1",
+      "sha256": "b5ada201ff52c58854d6d4c3a5e452b43b14fae7dcc589c45bf6d9fbd037e9e4",
+      "params": { "action": { "type": "string", "enum": ["update"] } }
+    },
+    {
+      "id": "defender-quick-scan",
+      "file": "defender-quick-scan.ps1",
+      "sha256": "49a977f78f854efd08b962c124732aff130a6d3ece07c8751c953a34ea380c2d",
+      "params": { "action": { "type": "string", "enum": ["quick_scan"] } }
+    },
+    {
+      "id": "defender-full-scan",
+      "file": "defender-full-scan.ps1",
+      "sha256": "a92b62d48dde9495a32791e4a4da7725c784e993986d66ad95dbf78428738e4d",
+      "params": { "action": { "type": "string", "enum": ["full_scan"] } }
+    },
+    {
+      "id": "crowdsec-install",
+      "file": "crowdsec-install.ps1",
+      "sha256": "232dae0474772f13052ff2770da84ca9da55ac3df28bfc2e05a2b28dad13c37b",
+      "params": { "installChocolatey": { "type": "boolean" } }
+    },
+    {
+      "id": "crowdsec-collection-install",
+      "file": "crowdsec-collection-install.ps1",
+      "sha256": "fcae9f1c22ad55cc6d0b491e713166bf84ef2230283469284acd0ee19c861242",
+      "params": { "collection": { "type": "string" } }
+    },
+    {
+      "id": "crowdsec-firewall-enable",
+      "file": "crowdsec-firewall-enable.ps1",
+      "sha256": "eccda075456a5c4dc6dd0b1cc33906e08633eca6915c364410d8c28af1b81e17",
+      "params": { "confirm": { "type": "boolean" } }
+    },
+    {
+      "id": "crowdsec-services-start",
+      "file": "crowdsec-services-start.ps1",
+      "sha256": "1acbb75f7fb036cd128aacedbb80f6db50dd606e0f4b71568e2062944c4282fa",
+      "params": { "confirm": { "type": "boolean" } }
+    },
+    {
+      "id": "crowdsec-services-restart",
+      "file": "crowdsec-services-restart.ps1",
+      "sha256": "8c7f5bf22609f7cf218bb647e27b284719e6dba6ae57d62866c870fcbeeef10b",
+      "params": { "confirm": { "type": "boolean" } }
+    },
+    {
+      "id": "crowdsec-events-alerts",
+      "file": "crowdsec-events-alerts.ps1",
+      "sha256": "c3b8d68dc65c51faed58cc850ea051e09177b82a1f882327ba016f862baaba9a",
+      "params": { "confirm": { "type": "boolean" } }
+    },
+    {
+      "id": "crowdsec-events-decisions",
+      "file": "crowdsec-events-decisions.ps1",
+      "sha256": "b081ead0edded552b6c8ad5462e64c4541c3620cb7b7c61c3f4bae0d4cd4e4a2",
+      "params": { "confirm": { "type": "boolean" } }
+    },
+    {
+      "id": "windows-reboot",
+      "file": "windows-reboot.ps1",
+      "sha256": "328ecd17b01c7a698d9af069ded20747641270d03ee4db36a064e1300117ef48",
+      "params": { "delaySeconds": { "type": "integer" } }
+    }
+  ]
+}

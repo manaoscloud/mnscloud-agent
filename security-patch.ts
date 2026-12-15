@@ -386,6 +386,11 @@ export type PatchDeps = {
   rebootRequired: () => Promise<boolean>;
   hasCommand: (name: string) => Promise<boolean>;
   now?: () => number;
+  windowsPrivileged?: (
+    id: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ) => Promise<CommandResult>;
 };
 
 function tail(text: string) {
@@ -446,14 +451,16 @@ export async function applyPatch(
 
   if (manager === "windows") {
     await progress("windows_update", 20, "Searching and installing Windows updates");
-    const result = await deps.run(deps.powershell(), [
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-EncodedCommand",
-      deps.encode(windowsPatchScript(request.kbs)),
-    ], timeoutMs);
+    const result = deps.windowsPrivileged
+      ? await deps.windowsPrivileged("windows-update-install", { kbs: request.kbs }, timeoutMs)
+      : await deps.run(deps.powershell(), [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        deps.encode(windowsPatchScript(request.kbs)),
+      ], timeoutMs);
     if (result.code !== 0) {
       return done(
         "failed",

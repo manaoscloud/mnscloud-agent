@@ -1,0 +1,1 @@
+$ErrorActionPreference='Stop'; if((Get-Content -Raw $env:MNSCLOUD_PS_PARAMS|ConvertFrom-Json).confirm -ne $true){throw 'Invalid confirm'}; foreach($name in @('crowdsec','cs-windows-firewall-bouncer','crowdsec-windows-firewall-bouncer')){$svc=Get-Service $name -ErrorAction SilentlyContinue;if($svc){Restart-Service $svc.Name -Force -ErrorAction SilentlyContinue}}

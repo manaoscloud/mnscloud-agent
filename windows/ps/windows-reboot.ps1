@@ -1,0 +1,1 @@
+$ErrorActionPreference='Stop'; $p=Get-Content -Raw $env:MNSCLOUD_PS_PARAMS|ConvertFrom-Json; if($p.delaySeconds -isnot [int] -or $p.delaySeconds -lt 0 -or $p.delaySeconds -gt 3600){throw 'Invalid delaySeconds'}; shutdown.exe /r /t $p.delaySeconds /c 'MNSCloud: reboot after security updates' /d p:2:17
