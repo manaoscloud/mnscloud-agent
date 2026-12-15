@@ -1029,11 +1029,10 @@ fn inspect_staged_dir(path: &Path) -> bool {
             &mut length,
         )
     };
-    let dacl_ok = converted
-        .is_ok()
-        && crate::staged_dacl_needs_fix(unsafe {
+    let dacl_ok = converted.is_ok()
+        && !crate::staged_dacl_needs_fix(unsafe {
             String::from_utf16_lossy(std::slice::from_raw_parts(sddl.0, length as usize)).as_str()
-        }) == false;
+        });
     let owner_ok = sid_is_system_or_admin(owner);
     unsafe {
         if !sddl.is_null() {
