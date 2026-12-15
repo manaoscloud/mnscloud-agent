@@ -529,18 +529,30 @@ mod tests {
             &policy(Some("CN=MNSCloud"), vec![])
         ));
         assert!(accepts_signature(&valid, &SignaturePolicy::default()));
-        assert!(accepts_signature(&valid, &policy(Some("CN=Old subject"), vec![pin.clone()])));
+        assert!(accepts_signature(
+            &valid,
+            &policy(Some("CN=Old subject"), vec![pin.clone()])
+        ));
         let untrusted_root = AuthenticodeResult {
             status: "UnknownError".into(),
             ..valid.clone()
         };
-        assert!(accepts_signature(&untrusted_root, &policy(Some("CN=MNSCloud"), vec![pin.clone()])));
-        assert!(!accepts_signature(&untrusted_root, &policy(Some("CN=MNSCloud"), vec![])));
+        assert!(accepts_signature(
+            &untrusted_root,
+            &policy(Some("CN=MNSCloud"), vec![pin.clone()])
+        ));
+        assert!(!accepts_signature(
+            &untrusted_root,
+            &policy(Some("CN=MNSCloud"), vec![])
+        ));
         let tampered = AuthenticodeResult {
             status: "HashMismatch".into(),
             ..valid.clone()
         };
-        assert!(!accepts_signature(&tampered, &policy(Some("CN=MNSCloud"), vec![pin.clone()])));
+        assert!(!accepts_signature(
+            &tampered,
+            &policy(Some("CN=MNSCloud"), vec![pin.clone()])
+        ));
         assert_eq!(
             parse_thumbprints(&format!("{}, bad; {}", "a".repeat(40), "b".repeat(40))),
             vec!["A".repeat(40), "B".repeat(40)]
