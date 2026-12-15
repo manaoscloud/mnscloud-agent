@@ -59,6 +59,10 @@ underlying OS error if the pipe is denied or unavailable. The helper resolves th
 `NT SERVICE\MNSCloudAgent` SID at runtime for its pipe ACL and still checks the connecting process
 path and token SID. Windows remains preview until a signed release is verified on real hosts.
 
+Updates launch `msiexec` detached from the helper service, with verbose output in
+`C:\ProgramData\MNSCloud\Agent\logs\update-msi.log`, so replacing the helper cannot terminate the
+installer before the new service performs the health-gated commit.
+
 `APIBASE` is required: an install without it fails closed and never falls back to a built-in control
 plane. An update that fails its health check is rolled back only to a staged, hash- and
 signature-verified previous MSI; when none exists (the first update after a manual install) or three

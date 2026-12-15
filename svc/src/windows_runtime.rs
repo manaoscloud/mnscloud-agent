@@ -12,6 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -1170,20 +1171,9 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         restore();
         return fail("cannot write update state");
     }
-    let launched = Command::new("msiexec.exe")
-        .args([
-            "/i",
-            destination.to_string_lossy().as_ref(),
-            "/qn",
-            "/norestart",
-            "REINSTALL=ALL",
-            "REINSTALLMODE=vomus",
-        ])
-        .spawn()
-        .is_ok();
-    if !launched {
+    if let Err(reason) = launch_update_msi(&destination) {
         restore();
-        return fail("cannot launch msiexec");
+        return fail(&reason);
     }
     PipeResponse {
         v: 1,
@@ -1192,6 +1182,32 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         stdout: String::new(),
         stderr: String::new(),
     }
+}
+
+fn launch_update_msi(package: &Path) -> Result<Child, String> {
+    let log_dir = Path::new(r"C:\ProgramData\MNSCloud\Agent\logs");
+    fs::create_dir_all(log_dir)
+        .map_err(|error| format!("cannot create msiexec log directory: {error}"))?;
+    let log_path = log_dir.join("update-msi.log");
+    Command::new("msiexec.exe")
+        .args([
+            "/i",
+            package.to_string_lossy().as_ref(),
+            "/qn",
+            "/norestart",
+            "/l*v",
+            log_path.to_string_lossy().as_ref(),
+            "REINSTALL=ALL",
+            "REINSTALLMODE=vomus",
+        ])
+        // The MSI upgrades both services, including this helper. Keep msiexec outside the
+        // helper's service process/job lifetime so the install survives service replacement.
+        .creation_flags(0x0000_0008 | 0x0000_0200 | 0x0100_0000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot launch msiexec: {error}"))
 }
 
 fn log_update_failure(message: &str) {
@@ -1571,17 +1587,10 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                         && verify_authenticode(&previous, &policy).is_ok()
                                 });
                             if verified {
-                                let result = Command::new("msiexec.exe")
-                                    .args([
-                                        "/i",
-                                        previous.to_string_lossy().as_ref(),
-                                        "/qn",
-                                        "/norestart",
-                                        "REINSTALL=ALL",
-                                        "REINSTALLMODE=vomus",
-                                    ])
-                                    .spawn()
-                                    .and_then(|mut child| wait_for_exit(&mut child, 1200));
+                                let result = launch_update_msi(&previous).and_then(|mut child| {
+                                    wait_for_exit(&mut child, 1200)
+                                        .map_err(|error| error.to_string())
+                                });
                                 if matches!(result, Ok(Some(0 | 3010))) {
                                     // The verified previous package becomes the known-good current.msi;
                                     // the failed candidate is discarded.

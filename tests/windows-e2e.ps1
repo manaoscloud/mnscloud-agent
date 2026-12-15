@@ -22,6 +22,50 @@ function Write-E2EDiagnostics {
   } else {
     Write-Host 'agent.log is not available.'
   }
+  $installDir = 'C:\Program Files\MNSCloud\Agent'
+  $stateDir = 'C:\ProgramData\MNSCloud\Agent'
+  $updateState = Join-Path $installDir 'staged\update.json'
+  if (Test-Path $updateState) {
+    Write-Host '--- update.json ---'
+    Get-Content $updateState -Raw
+  } else {
+    Write-Host 'update.json is not available.'
+  }
+  $stagedDir = Join-Path $installDir 'staged'
+  if (Test-Path $stagedDir) {
+    Write-Host '--- staged files with sizes and SHA-256 ---'
+    Get-ChildItem $stagedDir -File -Force | ForEach-Object {
+      $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+      "{0} {1} {2}" -f $_.Length, $hash, $_.FullName
+    }
+  } else {
+    Write-Host 'staged directory is not available.'
+  }
+  $msiLog = Join-Path $stateDir 'logs\update-msi.log'
+  if (Test-Path $msiLog) {
+    Write-Host '--- update-msi.log (last 40 lines) ---'
+    Get-Content $msiLog -Tail 40
+  } else {
+    Write-Host 'update-msi.log is not available.'
+  }
+  Write-Host '--- services ---'
+  Get-Service MNSCloudAgent,MNSCloudAgentHelper -ErrorAction SilentlyContinue |
+    Format-Table Name,Status,StartType -AutoSize | Out-String | Write-Host
+  Write-Host '--- msiexec processes ---'
+  Get-Process msiexec -ErrorAction SilentlyContinue |
+    Select-Object Id,Path,StartTime,CPU | Format-List | Out-String | Write-Host
+  Write-Host '--- recent MSI and Service Control Manager events ---'
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'MsiInstaller'; MaxEvents = 20 } -ErrorAction SilentlyContinue |
+    Select-Object TimeCreated,Id,LevelDisplayName,Message | Format-List | Out-String | Write-Host
+  Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager'; MaxEvents = 20 } -ErrorAction SilentlyContinue |
+    Select-Object TimeCreated,Id,LevelDisplayName,Message | Format-List | Out-String | Write-Host
+  $health = Join-Path $stateDir 'health.json'
+  if (Test-Path $health) {
+    Write-Host '--- health.json ---'
+    Get-Content $health -Raw
+  } else {
+    Write-Host 'health.json is not available.'
+  }
   Write-Host '::endgroup::'
 }
 function Wait-Until([scriptblock]$Condition, [int]$Seconds = 60) {
