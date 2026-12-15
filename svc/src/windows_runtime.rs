@@ -40,6 +40,7 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
+    REG_VALUE_TYPE,
     KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
 };
 use windows::Win32::System::Threading::{
@@ -226,7 +227,7 @@ fn materialize_install_json() {
 
 fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
     let value_name = wide(name);
-    let mut kind = 0_u32;
+    let mut kind = REG_VALUE_TYPE(0);
     let mut size = 0_u32;
     let result = unsafe {
         RegQueryValueExW(
@@ -241,7 +242,7 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
     if result == ERROR_FILE_NOT_FOUND {
         return Ok(None);
     }
-    if result != ERROR_SUCCESS || (kind != REG_SZ.0 && kind != REG_EXPAND_SZ.0) {
+    if result != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
         return Err(());
     }
     let mut bytes = vec![0_u8; size as usize];
@@ -293,7 +294,7 @@ fn write_install_json(values: &InstallValues) -> bool {
     let handle = unsafe {
         CreateFileW(
             PCWSTR(temp_name.as_ptr()),
-            FILE_GENERIC_WRITE,
+            FILE_GENERIC_WRITE.0,
             FILE_SHARE_READ,
             Some(&attributes),
             CREATE_ALWAYS,

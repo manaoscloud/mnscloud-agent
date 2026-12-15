@@ -363,8 +363,9 @@ starts within about 2 s instead of waiting up to `poll_interval_ms`. When the AP
 lane keeps `poll_interval_ms`.
 
 Windows support is a preview. Install, update, and uninstall scripts exist, but the service wrapper
-is a native MSI service pair; Windows remains preview until a signed release is verified on real hosts. Support for Windows Server
-2019/2022/2025 and Windows 10/11 is planned and has not yet been verified on real hosts.
+is a native MSI service pair; Windows remains preview until a signed release is verified on real
+hosts. Support for Windows Server 2019/2022/2025 and Windows 10/11 is planned and has not yet been
+verified on real hosts.
 
 Windows hosts use these implemented capabilities:
 

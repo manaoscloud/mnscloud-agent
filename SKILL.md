@@ -31,8 +31,8 @@ version override remains an operator decision and must respect the other service
 
 - Linux: Debian 12/13, Ubuntu 22.04/24.04 LTS, RHEL 9/10, Rocky Linux 9/10, AlmaLinux 9/10.
 - Windows support is a preview until a signed MSI release is verified on real hosts. The service is
-  native and packaged by WiX. Support for Windows Server
-  2019/2022/2025 and Windows 10/11 is planned, not yet verified on real hosts.
+  native and packaged by WiX. Support for Windows Server 2019/2022/2025 and Windows 10/11 is
+  planned, not yet verified on real hosts.
 - Other systems are experimental and must be documented as best-effort only.
 
 ## Required Naming

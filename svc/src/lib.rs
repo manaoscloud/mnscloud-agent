@@ -318,7 +318,7 @@ mod tests {
         };
         assert_eq!(
             install_json(&values),
-            r#"{"apiBase":"https://api.example","enrollmentToken":"secret","installLabel":"office","proxy":"http://proxy","noProxy":"localhost","requireSignature":true}"#
+            r#"{"apiBase":"https://api.example","enrollmentToken":"secret","installLabel":"office","noProxy":"localhost","proxy":"http://proxy","requireSignature":true}"#
         );
     }
 

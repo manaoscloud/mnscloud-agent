@@ -1,14 +1,14 @@
 # Windows Agent (preview)
 
-Windows uses a per-machine WiX MSI. The package installs the native `MNSCloudAgent` service and
-the LocalSystem `MNSCloudAgentHelper`; runtime configuration and enrollment are written to
+Windows uses a per-machine WiX MSI. The package installs the native `MNSCloudAgent` service and the
+LocalSystem `MNSCloudAgentHelper`; runtime configuration and enrollment are written to
 `C:\ProgramData\MNSCloud\Agent`.
 
 Install from an elevated PowerShell prompt with `scripts\install-agent-windows.ps1`, or use
-`msiexec /i mnscloud-agent-<version>-windows-x64.msi /qn APIBASE=... ENROLLMENTTOKEN=...`.
-The same MSI can be deployed as a GPO computer package or an Intune Win32 app. `-Proxy` and
-`NOPROXY` support controlled egress and TLS inspection; install the inspection CA in the machine
-trust store and verify the EDR permits the signed MNSCloud binaries.
+`msiexec /i mnscloud-agent-<version>-windows-x64.msi /qn APIBASE=... ENROLLMENTTOKEN=...`. The same
+MSI can be deployed as a GPO computer package or an Intune Win32 app. `-Proxy` and `NOPROXY` support
+controlled egress and TLS inspection; install the inspection CA in the machine trust store and
+verify the EDR permits the signed MNSCloud binaries.
 
 The MSI creates state, `updates`, and `logs` with ACLs for SYSTEM, Administrators, and the Agent
 service account. It also grants the service account Performance Monitor Users and Event Log Readers.
