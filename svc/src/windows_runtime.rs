@@ -6,7 +6,7 @@ use crate::{
     parse_request, valid_sha256, valid_version, validate_script, virtual_service_sid,
     AuthenticodeResult, PipeResponse, MAX_OUTPUT,
 };
-use std::ffi::{OsStr, OsString};
+use std::ffi::{c_void, OsStr};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
@@ -23,16 +23,20 @@ use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
-use windows::Win32::Storage::FileSystem::QueryFullProcessImageNameW;
-use windows::Win32::Storage::FileSystem::FILE_FLAG_FIRST_PIPE_INSTANCE;
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+};
+use windows::Win32::System::EventLog::{
+    DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
+};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::System::IO::{ReadFile, WriteFile};
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
@@ -51,10 +55,12 @@ pub fn run() {
     match std::env::args().nth(1).as_deref() {
         Some("version") => println!("{}", env!("MNSCLOUD_VERSION")),
         Some("agent") => {
-            service_dispatcher::start(AGENT_SERVICE, service_main).expect("start agent service")
+            service_dispatcher::start(AGENT_SERVICE, agent_service_main)
+                .expect("start agent service")
         }
         Some("helper") => {
-            service_dispatcher::start(HELPER_SERVICE, service_main).expect("start helper service")
+            service_dispatcher::start(HELPER_SERVICE, helper_service_main)
+                .expect("start helper service")
         }
         _ => {
             eprintln!("usage: mnscloud-agent-svc.exe <agent|helper|version>");
@@ -63,8 +69,15 @@ pub fn run() {
     }
 }
 
-fn service_main(_args: Vec<OsString>) {
-    let helper = std::env::args().nth(1).as_deref() == Some("helper");
+extern "system" fn agent_service_main(_argc: u32, _argv: *mut *mut u16) {
+    service_main(false);
+}
+
+extern "system" fn helper_service_main(_argc: u32, _argv: *mut *mut u16) {
+    service_main(true);
+}
+
+fn service_main(helper: bool) {
     let name = if helper {
         HELPER_SERVICE
     } else {
@@ -232,7 +245,9 @@ fn helper_loop(stopped: &Mutex<bool>) {
         *count += 1;
         drop(count);
         let active = Arc::clone(&active);
+        let handle_value = handle.0 as isize;
         thread::spawn(move || {
+            let handle = HANDLE(handle_value as *mut c_void);
             handle_client(handle);
             *active.lock().expect("active mutex") -= 1;
         });
@@ -245,18 +260,18 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
     let sddl = wide(&format!(
         "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{service_sid})"
     ));
-    let mut descriptor = std::ptr::null_mut();
+    let mut descriptor: windows::Win32::Security::PSECURITY_DESCRIPTOR = std::ptr::null_mut();
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(sddl.as_ptr()),
             SDDL_REVISION_1,
-            &mut descriptor,
+            &mut descriptor as *mut _,
             None,
         )?;
     }
     let attributes = windows::Win32::Security::SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.cast(),
+        lpSecurityDescriptor: descriptor,
         bInheritHandle: false.into(),
     };
     let result = unsafe {
@@ -273,7 +288,7 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
     };
     unsafe {
         let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
-            descriptor as isize,
+            descriptor,
         ));
     }
     if result == INVALID_HANDLE_VALUE {
@@ -284,7 +299,11 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
 }
 
 fn handle_client(handle: HANDLE) {
-    let response = if verify_client(handle) {
+    let authorized = verify_client(handle);
+    if !authorized {
+        log_rejected_client();
+    }
+    let response = if authorized {
         process_request(handle)
     } else {
         PipeResponse {
@@ -306,6 +325,29 @@ fn handle_client(handle: HANDLE) {
     }
 }
 
+fn log_rejected_client() {
+    let source = wide("MNSCloudAgentHelper");
+    let message = wide("Rejected unauthorized named-pipe client.");
+    unsafe {
+        let Ok(event_source) = RegisterEventSourceW(PCWSTR::null(), PCWSTR(source.as_ptr()))
+        else {
+            return;
+        };
+        let strings = [PCWSTR(message.as_ptr())];
+        let _ = ReportEventW(
+            event_source,
+            EVENTLOG_ERROR_TYPE,
+            0,
+            1,
+            None,
+            0,
+            Some(&strings),
+            None,
+        );
+        let _ = DeregisterEventSource(event_source);
+    }
+}
+
 fn verify_client(handle: HANDLE) -> bool {
     let mut pid = 0_u32;
     if unsafe { GetNamedPipeClientProcessId(handle, &mut pid).is_err() } || pid == 0 {
@@ -318,7 +360,13 @@ fn verify_client(handle: HANDLE) -> bool {
     let mut path = vec![0_u16; 32768];
     let mut length = path.len() as u32;
     let path_ok = unsafe {
-        QueryFullProcessImageNameW(process, 0, PWSTR(path.as_mut_ptr()), &mut length).is_ok()
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        )
+        .is_ok()
     };
     let path_ok = if path_ok {
         let actual = String::from_utf16_lossy(&path[..length as usize]);
@@ -361,7 +409,7 @@ fn verify_client(handle: HANDLE) -> bool {
             if converted {
                 unsafe {
                     let _ = windows::Win32::Foundation::LocalFree(
-                        windows::Win32::Foundation::HLOCAL(string_sid.0 as isize),
+                        windows::Win32::Foundation::HLOCAL(string_sid.0),
                     );
                 }
             }
@@ -388,7 +436,7 @@ fn process_request(handle: HANDLE) -> PipeResponse {
     input.truncate(read as usize);
     let request = match parse_request(&input) {
         Ok(request) => request,
-        Err(error) => return error(error, 2),
+        Err(message) => return error(message, 2),
     };
     if request.id == "agent.update.apply" {
         return apply_update(&request.params, &request.request_id);
@@ -476,11 +524,11 @@ fn collect_child(child: &mut Child, timeout: u64) -> std::io::Result<(bool, Stri
     }
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    if let Some(mut pipe) = child.stdout.take() {
+    if let Some(pipe) = child.stdout.take() {
         pipe.take((MAX_OUTPUT + 1) as u64)
             .read_to_end(&mut stdout)?;
     }
-    if let Some(mut pipe) = child.stderr.take() {
+    if let Some(pipe) = child.stderr.take() {
         pipe.take((MAX_OUTPUT + 1) as u64)
             .read_to_end(&mut stderr)?;
     }
@@ -512,8 +560,10 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     let root = Path::new(UPDATE_ROOT);
     if !candidate.starts_with(root)
         || candidate.file_name().is_none()
-        || crate::sha256_file(&candidate).map(|actual| actual.eq_ignore_ascii_case(hash))
-            != Ok(true)
+        || !matches!(
+            crate::sha256_file(&candidate).map(|actual| actual.eq_ignore_ascii_case(hash)),
+            Ok(true)
+        )
     {
         return fail("invalid MSI path or hash");
     }
@@ -527,8 +577,10 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     }
     let destination = staged.join("current.msi");
     if fs::copy(&candidate, &destination).is_err()
-        || crate::sha256_file(&destination).map(|actual| actual.eq_ignore_ascii_case(hash))
-            != Ok(true)
+        || !matches!(
+            crate::sha256_file(&destination).map(|actual| actual.eq_ignore_ascii_case(hash)),
+            Ok(true)
+        )
     {
         return fail("cannot stage MSI");
     }

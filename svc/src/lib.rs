@@ -219,7 +219,7 @@ pub fn virtual_service_sid(service_name: &str) -> String {
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
-    let digest = Sha1::digest(utf16);
+    let digest = Sha1::digest(utf16); // NOSONAR: Windows derives NT SERVICE SIDs with SHA-1 (not a security hash here)
     let words = digest
         .chunks_exact(4)
         .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]).to_string());
@@ -242,7 +242,7 @@ pub fn authorized_token_sid(sid: &str, service_sid: &str) -> bool {
     sid.eq_ignore_ascii_case(service_sid) || sid.eq_ignore_ascii_case("S-1-5-18")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct AuthenticodeResult {
     pub status: String,
     pub subject: String,
