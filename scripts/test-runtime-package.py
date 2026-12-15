@@ -21,6 +21,13 @@ for platform, installer, pattern in plans:
         subprocess.run(["deno", "check", str(Path(temporary) / "main.ts")], check=True)
     print(f"{platform}: installed runtime dependency closure verified")
 
+windows_installer = (root / "scripts/install-agent-windows.ps1").read_text()
+assert 'Copy-Item -Path "$PSScriptRoot\\..\\windows-privileged.ts"' in windows_installer
+assert 'Copy-Item -Path "$PSScriptRoot\\..\\windows\\ps"' in windows_installer
+assert (root / "windows/ps/manifest.json").exists()
+assert list((root / "windows/ps").glob("*.ps1")), "Windows privileged scripts not found"
+print("Windows: privileged runtime module and PowerShell package are included")
+
 linux = (root / "scripts/install-agent.sh").read_text()
 assert "install -m 0755 '${AGENT_SOURCE_DIR}/filesystem-transfer.py' '${install_dir}/filesystem-transfer.py'" in linux
 compile((root / "filesystem-transfer.py").read_text(), "filesystem-transfer.py", "exec")

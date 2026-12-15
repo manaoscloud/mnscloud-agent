@@ -93,3 +93,41 @@ Deno.test("every statically named privileged call site is in the manifest", asyn
   const allowed = new Set<string>(windowsPrivilegedManifest().scripts.map((entry) => entry.id));
   for (const id of ids) assert(allowed.has(id), `missing manifest entry for ${id}`);
 });
+
+Deno.test("main Windows privileged call sites use manifest-compatible parameter shapes", async () => {
+  const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
+  const expectedShapes: Record<string, Record<string, unknown>> = {
+    "crowdsec-events-alerts": { confirm: true },
+    "crowdsec-events-decisions": { confirm: true },
+    "windows-reboot": { delaySeconds: 120 },
+  };
+  const calls = [...source.matchAll(
+    /runWindowsPrivileged\(\s*["']([^"']+)["']\s*,\s*(\{[^}]*\})/gs,
+  )];
+  for (const [, id, paramsLiteral] of calls) {
+    const params = expectedShapes[id];
+    assert(params, `unregistered static call-site shape for ${id}`);
+    validateWindowsPrivilegedRequest(id, params);
+    for (const name of Object.keys(params)) {
+      assert(
+        new RegExp(`${name}\\s*:\\s*${String(params[name])}`).test(paramsLiteral),
+        `call site for ${id} does not pass ${name}`,
+      );
+    }
+  }
+  for (const [id, params] of Object.entries(expectedShapes)) {
+    validateWindowsPrivilegedRequest(id, params);
+    assert(calls.some(([, callId]) => callId === id), `missing call site for ${id}`);
+  }
+  for (
+    const [id, params] of [
+      ["crowdsec-install", { installChocolatey: true }],
+      ["crowdsec-collection-install", { collection: "crowdsecurity/windows" }],
+      ["crowdsec-firewall-enable", { confirm: true }],
+      ["crowdsec-services-start", { confirm: true }],
+      ["crowdsec-services-restart", { confirm: true }],
+    ] as const
+  ) {
+    validateWindowsPrivilegedRequest(id, params);
+  }
+});

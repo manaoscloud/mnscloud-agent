@@ -341,6 +341,7 @@ main() {
   info "Preparing the MNSCloud Agent for macOS..."
   run "mkdir -p '${install_dir}' '${config_dir}' '${data_dir}' '${logs_dir}'"
   run "cp '${AGENT_SOURCE_DIR}/main.ts' '${install_dir}/main.ts'"
+  run "cp '${AGENT_SOURCE_DIR}/windows-privileged.ts' '${install_dir}/windows-privileged.ts'"
   run "cp '${AGENT_SOURCE_DIR}/host-resources.ts' '${install_dir}/host-resources.ts'"
   run "cp '${AGENT_SOURCE_DIR}/bounded-io.ts' '${install_dir}/bounded-io.ts'"
   run "cp '${AGENT_SOURCE_DIR}/scheduler.ts' '${install_dir}/scheduler.ts'"

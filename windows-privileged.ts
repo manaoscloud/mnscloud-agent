@@ -25,13 +25,27 @@ type ManifestEntry = {
 };
 type Manifest = { scripts: ManifestEntry[] };
 
-const manifestUrl = new URL("./windows/ps/manifest.json", import.meta.url);
-const manifest: Manifest = JSON.parse(await Deno.readTextFile(manifestUrl));
-const entries = new Map(manifest.scripts.map((entry) => [entry.id, entry]));
 const PIPE_PATH = "\\\\.\\pipe\\mnscloud-agent-helper";
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES = 512 * 1024;
+
+let cachedManifest: Manifest | null = null;
+let cachedEntries: Map<string, ManifestEntry> | null = null;
+
+function loadManifest(): Manifest {
+  if (!cachedManifest) {
+    const manifestUrl = new URL("./windows/ps/manifest.json", import.meta.url);
+    cachedManifest = JSON.parse(Deno.readTextFileSync(manifestUrl)) as Manifest;
+    cachedEntries = new Map(cachedManifest.scripts.map((entry) => [entry.id, entry]));
+  }
+  return cachedManifest;
+}
+
+function entries(): Map<string, ManifestEntry> {
+  loadManifest();
+  return cachedEntries as Map<string, ManifestEntry>;
+}
 
 function validateParams(entry: ManifestEntry, params: unknown): Record<string, unknown> {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
@@ -79,14 +93,14 @@ function validateParams(entry: ManifestEntry, params: unknown): Record<string, u
 }
 
 export function validateWindowsPrivilegedRequest(id: string, params: unknown): ManifestEntry {
-  const entry = entries.get(id as WindowsPrivilegedId);
+  const entry = entries().get(id as WindowsPrivilegedId);
   if (!entry) throw new Error(`Unknown Windows privileged script: ${id}`);
   validateParams(entry, params);
   return entry;
 }
 
 export function windowsPrivilegedManifest(): Manifest {
-  return manifest;
+  return loadManifest();
 }
 
 type Pipe = {
