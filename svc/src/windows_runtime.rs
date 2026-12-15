@@ -393,8 +393,9 @@ fn remove_plain_install_json() -> bool {
             None,
         )
     };
-    let Ok(handle) = handle else {
-        return windows::Win32::Foundation::GetLastError() == ERROR_FILE_NOT_FOUND;
+    let handle = match handle {
+        Ok(handle) => handle,
+        Err(error) => return error.code() == ERROR_FILE_NOT_FOUND.to_hresult(),
     };
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     let valid = unsafe { GetFileInformationByHandle(handle, &mut information).is_ok() }
