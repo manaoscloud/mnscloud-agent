@@ -479,7 +479,10 @@ mod tests {
         assert_eq!(frame, b"{\"v\":1}\n");
         assert_eq!(decode_pipe_frame(&frame).unwrap(), br#"{"v":1}"#);
         assert_eq!(decode_pipe_frame(b"partial"), Err("incomplete frame"));
-        assert_eq!(encode_pipe_frame(b"bad\njson"), Err("frame contains newline"));
+        assert_eq!(
+            encode_pipe_frame(b"bad\njson"),
+            Err("frame contains newline")
+        );
     }
 
     #[test]

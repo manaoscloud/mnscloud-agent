@@ -2,10 +2,9 @@
 #![cfg(windows)]
 
 use crate::{
-    accepts_signature, authorized_token_sid, backoff, expected_agent_path, parse_config,
-    decode_pipe_frame, encode_pipe_frame, parse_request, valid_sha256, valid_version,
-    validate_script, virtual_service_sid,
-    AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT,
+    accepts_signature, authorized_token_sid, backoff, decode_pipe_frame, encode_pipe_frame,
+    expected_agent_path, parse_config, parse_request, valid_sha256, valid_version, validate_script,
+    virtual_service_sid, AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT,
 };
 use sha2::Digest;
 use std::ffi::{c_void, OsStr};
