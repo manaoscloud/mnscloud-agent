@@ -109,6 +109,29 @@ pub struct PipeResponse {
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_OUTPUT: usize = 1024 * 1024;
 
+pub fn encode_pipe_frame(json: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if json.len() > MAX_REQUEST {
+        return Err("frame too large");
+    }
+    if json.contains(&b'\n') {
+        return Err("frame contains newline");
+    }
+    let mut frame = Vec::with_capacity(json.len() + 1);
+    frame.extend_from_slice(json);
+    frame.push(b'\n');
+    Ok(frame)
+}
+
+pub fn decode_pipe_frame(buffer: &[u8]) -> Result<&[u8], &'static str> {
+    let Some(end) = buffer.iter().position(|byte| *byte == b'\n') else {
+        return Err("incomplete frame");
+    };
+    if end > MAX_REQUEST {
+        return Err("frame too large");
+    }
+    Ok(&buffer[..end])
+}
+
 pub fn parse_request(line: &[u8]) -> Result<PipeRequest, &'static str> {
     if line.len() > MAX_REQUEST {
         return Err("request too large");
@@ -448,6 +471,15 @@ mod tests {
         let request = parse_request(br#"{"v":1,"id":"x","params":{},"requestId":"r"}"#).unwrap();
         assert_eq!(request.id, "x");
         assert!(parse_request(&vec![b'x'; MAX_REQUEST + 1]).is_err());
+    }
+
+    #[test]
+    fn pipe_frame_round_trip_uses_one_newline() {
+        let frame = encode_pipe_frame(br#"{"v":1}"#).unwrap();
+        assert_eq!(frame, b"{\"v\":1}\n");
+        assert_eq!(decode_pipe_frame(&frame).unwrap(), br#"{"v":1}"#);
+        assert_eq!(decode_pipe_frame(b"partial"), Err("incomplete frame"));
+        assert_eq!(encode_pipe_frame(b"bad\njson"), Err("frame contains newline"));
     }
 
     #[test]

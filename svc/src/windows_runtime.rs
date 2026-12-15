@@ -3,7 +3,8 @@
 
 use crate::{
     accepts_signature, authorized_token_sid, backoff, expected_agent_path, parse_config,
-    parse_request, valid_sha256, valid_version, validate_script, virtual_service_sid,
+    decode_pipe_frame, encode_pipe_frame, parse_request, valid_sha256, valid_version,
+    validate_script, virtual_service_sid,
     AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT,
 };
 use sha2::Digest;
@@ -16,12 +17,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS,
+    HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::Authorization::{
@@ -104,7 +105,10 @@ fn helper_call() -> Result<(), String> {
     if request.len() > crate::MAX_REQUEST {
         return Err("helper-call request exceeds 64 KiB".into());
     }
+    let request = request.strip_suffix(b"\n").unwrap_or(&request);
+    let request = encode_pipe_frame(request).map_err(str::to_owned)?;
     let path = wide(PIPE);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let handle = loop {
         let result = unsafe {
             CreateFileW(
@@ -119,17 +123,23 @@ fn helper_call() -> Result<(), String> {
         };
         match result {
             Ok(handle) => break handle,
-            Err(_) => {
-                let error = unsafe { windows::Win32::Foundation::GetLastError() };
-                if error != windows::Win32::Foundation::ERROR_PIPE_BUSY {
-                    return Err(format!("helper pipe open failed: os error {}", error.0));
+            Err(error) => {
+                let code = error.code().0 as u32;
+                if code != ERROR_FILE_NOT_FOUND.0 && code != ERROR_PIPE_BUSY.0 {
+                    return Err(format!("helper pipe open failed: os error {}", code));
                 }
             }
         }
-        if !unsafe { WaitNamedPipeW(PCWSTR(path.as_ptr()), 3_000).as_bool() } {
+        if Instant::now() >= deadline {
+            return Err("helper pipe open timed out after transient errors".into());
+        }
+        if !unsafe { WaitNamedPipeW(PCWSTR(path.as_ptr()), 500).as_bool() }
+            && Instant::now() >= deadline
+        {
             let error = unsafe { windows::Win32::Foundation::GetLastError() };
             return Err(format!("helper pipe wait failed: os error {}", error.0));
         }
+        thread::sleep(Duration::from_millis(50));
     };
     let mut pipe = unsafe { std::fs::File::from_raw_handle(handle.0) };
     pipe.write_all(&request)
@@ -143,10 +153,7 @@ fn helper_call() -> Result<(), String> {
     if response.len() > crate::MAX_REQUEST {
         return Err("helper pipe response exceeds 64 KiB".into());
     }
-    let line = response
-        .split(|byte| *byte == b'\n')
-        .next()
-        .unwrap_or_default();
+    let line = decode_pipe_frame(&response).map_err(str::to_owned)?;
     serde_json::from_slice::<crate::PipeResponse>(line)
         .map_err(|_| "helper pipe returned invalid JSON".to_string())?;
     std::io::stdout()
@@ -770,8 +777,10 @@ fn handle_client(handle: HANDLE) {
             stderr: "unauthorized pipe client".into(),
         }
     };
-    if let Ok(mut output) = serde_json::to_vec(&response) {
-        output.push(b'\n');
+    let Ok(json) = serde_json::to_vec(&response) else {
+        return;
+    };
+    if let Ok(output) = encode_pipe_frame(&json) {
         let mut written = 0_u32;
         unsafe {
             let _ = WriteFile(handle, Some(&output), Some(&mut written as *mut u32), None);
@@ -886,13 +895,29 @@ fn verify_client(handle: HANDLE) -> bool {
 }
 
 fn process_request(handle: HANDLE) -> PipeResponse {
-    let mut input = vec![0_u8; crate::MAX_REQUEST];
-    let mut read = 0_u32;
-    if unsafe { ReadFile(handle, Some(&mut input), Some(&mut read as *mut u32), None).is_err() } {
-        return error("pipe read failed", 1);
+    let mut input = Vec::with_capacity(crate::MAX_REQUEST);
+    let mut chunk = [0_u8; 4096];
+    let frame = loop {
+        let mut read = 0_u32;
+        if unsafe { ReadFile(handle, Some(&mut chunk), Some(&mut read as *mut u32), None).is_err() }
+        {
+            return error("pipe read failed", 1);
+        }
+        if read == 0 {
+            return error("pipe closed before request frame", 1);
+        }
+        input.extend_from_slice(&chunk[..read as usize]);
+        if input.len() > crate::MAX_REQUEST {
+            return error("request too large", 1);
+        }
+        if input.contains(&b'\n') {
+            break match decode_pipe_frame(&input) {
+                Ok(frame) => frame,
+                Err(message) => return error(message, 1),
+            };
+        }
     }
-    input.truncate(read as usize);
-    let request = match parse_request(&input) {
+    let request = match parse_request(frame) {
         Ok(request) => request,
         Err(message) => return error(message, 2),
     };
