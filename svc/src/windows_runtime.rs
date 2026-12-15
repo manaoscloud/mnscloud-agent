@@ -36,8 +36,8 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, DeleteFileW, GetFileInformationByHandle,
     GetFinalPathNameByHandleW, MoveFileExW, ReadFile, WriteFile, BY_HANDLE_FILE_INFORMATION,
-    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GETFINALPATHNAMEBYHANDLE_FLAGS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
@@ -1321,56 +1321,61 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 "update failed its health check and no verified rollback is possible; manual reinstall required",
                             );
                         } else {
-                        let policy = signature_policy();
-                        let verified = state.previous_sha256.as_deref().is_some_and(|expected| {
-                            hash_staged_file(&previous)
-                                .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-                                && verify_authenticode(&previous, &policy)
-                        });
-                        if verified {
-                            let result = Command::new("msiexec.exe")
-                                .args([
-                                    "/i",
-                                    previous.to_string_lossy().as_ref(),
-                                    "/qn",
-                                    "/norestart",
-                                    "REINSTALL=ALL",
-                                    "REINSTALLMODE=vomus",
-                                ])
-                                .spawn()
-                                .and_then(|mut child| wait_for_exit(&mut child, 1200));
-                            if matches!(result, Ok(Some(0 | 3010))) {
-                                // The verified previous package becomes the known-good current.msi;
-                                // the failed candidate is discarded.
-                                let current = staged.join("current.msi");
-                                let _ = fs::remove_file(&current);
-                                let restored = fs::rename(&previous, &current).is_ok()
-                                    && state.previous_sha256.as_deref().is_some_and(|expected| {
-                                        hash_staged_file(&current)
-                                            .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-                                    });
-                                let mut rolled_back = state;
-                                rolled_back.pending = false;
-                                rolled_back.rollback = true;
-                                rolled_back.failed = !restored;
-                                rolled_back.previous_sha256 = None;
-                                let _ = write_update_state(&staged, &rolled_back);
-                                log_install_error("update rolled back after health timeout");
+                            let policy = signature_policy();
+                            let verified =
+                                state.previous_sha256.as_deref().is_some_and(|expected| {
+                                    hash_staged_file(&previous)
+                                        .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                                        && verify_authenticode(&previous, &policy)
+                                });
+                            if verified {
+                                let result = Command::new("msiexec.exe")
+                                    .args([
+                                        "/i",
+                                        previous.to_string_lossy().as_ref(),
+                                        "/qn",
+                                        "/norestart",
+                                        "REINSTALL=ALL",
+                                        "REINSTALLMODE=vomus",
+                                    ])
+                                    .spawn()
+                                    .and_then(|mut child| wait_for_exit(&mut child, 1200));
+                                if matches!(result, Ok(Some(0 | 3010))) {
+                                    // The verified previous package becomes the known-good current.msi;
+                                    // the failed candidate is discarded.
+                                    let current = staged.join("current.msi");
+                                    let _ = fs::remove_file(&current);
+                                    let restored = fs::rename(&previous, &current).is_ok()
+                                        && state.previous_sha256.as_deref().is_some_and(
+                                            |expected| {
+                                                hash_staged_file(&current).is_some_and(|actual| {
+                                                    actual.eq_ignore_ascii_case(expected)
+                                                })
+                                            },
+                                        );
+                                    let mut rolled_back = state;
+                                    rolled_back.pending = false;
+                                    rolled_back.rollback = true;
+                                    rolled_back.failed = !restored;
+                                    rolled_back.previous_sha256 = None;
+                                    let _ = write_update_state(&staged, &rolled_back);
+                                    log_install_error("update rolled back after health timeout");
+                                } else {
+                                    let mut retry = state;
+                                    retry.rollback_attempts =
+                                        retry.rollback_attempts.saturating_add(1);
+                                    let _ = write_update_state(&staged, &retry);
+                                    log_install_error(&format!(
+                                    "rollback attempt {} failed; will retry on the next monitor tick",
+                                    retry.rollback_attempts
+                                ));
+                                }
                             } else {
                                 let mut retry = state;
                                 retry.rollback_attempts = retry.rollback_attempts.saturating_add(1);
                                 let _ = write_update_state(&staged, &retry);
-                                log_install_error(&format!(
-                                    "rollback attempt {} failed; will retry on the next monitor tick",
-                                    retry.rollback_attempts
-                                ));
+                                log_install_error("rollback package failed verification");
                             }
-                        } else {
-                            let mut retry = state;
-                            retry.rollback_attempts = retry.rollback_attempts.saturating_add(1);
-                            let _ = write_update_state(&staged, &retry);
-                            log_install_error("rollback package failed verification");
-                        }
                         }
                     }
                     crate::UpdateAction::Wait => {}

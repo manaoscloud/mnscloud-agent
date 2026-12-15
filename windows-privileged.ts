@@ -205,13 +205,13 @@ export function validateWindowsUpdateApply(params: unknown): {
     throw new Error("Invalid parameters for agent.update.apply");
   }
   const value = params as Record<string, unknown>;
-  const keys = Object.keys(value).sort().join(",");
+  const keys = Object.keys(value).sort((a, b) => a.localeCompare(b)).join(",");
   if (keys !== "msiPath,sha256,version") {
     throw new Error("Unexpected parameters for agent.update.apply");
   }
   const { msiPath, sha256, version } = value;
   if (
-    typeof msiPath !== "string" || !/^[A-Za-z]:\\[^\0]{1,500}\.msi$/i.test(msiPath) ||
+    typeof msiPath !== "string" || !/^[a-z]:\\[^\0]{1,500}\.msi$/i.test(msiPath) ||
     msiPath.includes("..")
   ) {
     throw new Error("Invalid MSI path for agent.update.apply");

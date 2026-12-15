@@ -496,10 +496,22 @@ mod tests {
             subject: subject.map(str::to_owned),
             thumbprints,
         };
-        assert!(accepts_signature(&valid, &policy(Some("CN=MNSCloud"), vec![])));
-        assert!(accepts_signature(&valid, &policy(Some("CN=MNSCloud"), vec![pin.clone()])));
-        assert!(!accepts_signature(&valid, &policy(Some("CN=MNSCloud"), vec!["B".repeat(40)])));
-        assert!(!accepts_signature(&valid, &policy(Some("CN=Other"), vec![])));
+        assert!(accepts_signature(
+            &valid,
+            &policy(Some("CN=MNSCloud"), vec![])
+        ));
+        assert!(accepts_signature(
+            &valid,
+            &policy(Some("CN=MNSCloud"), vec![pin.clone()])
+        ));
+        assert!(!accepts_signature(
+            &valid,
+            &policy(Some("CN=MNSCloud"), vec!["B".repeat(40)])
+        ));
+        assert!(!accepts_signature(
+            &valid,
+            &policy(Some("CN=Other"), vec![])
+        ));
         assert!(!accepts_signature(&valid, &policy(None, vec![])));
         assert!(!accepts_signature(
             &AuthenticodeResult {
@@ -517,9 +529,15 @@ mod tests {
 
     #[test]
     fn staged_dacl_policy_is_strict() {
-        assert!(!staged_dacl_needs_fix("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
-        assert!(staged_dacl_needs_fix("D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
-        assert!(staged_dacl_needs_fix("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;WD)"));
+        assert!(!staged_dacl_needs_fix(
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        ));
+        assert!(staged_dacl_needs_fix(
+            "D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        ));
+        assert!(staged_dacl_needs_fix(
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;WD)"
+        ));
     }
 
     #[test]
