@@ -681,9 +681,9 @@ fn agent_service_sid() -> Option<String> {
     }
     let value = unsafe { text.to_string() }.ok();
     unsafe {
-        let _ = windows::Win32::Foundation::LocalFree(
-            windows::Win32::Foundation::HLOCAL(text.0.cast()),
-        );
+        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
+            text.0.cast(),
+        ));
     }
     value
 }
