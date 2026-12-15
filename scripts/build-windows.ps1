@@ -1,3 +1,4 @@
+param([switch]$RequireSignature)
 # Builds the Windows Agent package on a Windows host: the compiled Agent, the native service host
 # and the WiX v5 MSI, signed when SIGN_PFX_BASE64/SIGN_PFX_PASSWORD are set, plus SHA256SUMS.
 $ErrorActionPreference = "Stop"
@@ -23,11 +24,22 @@ function Find-SignTool {
 }
 
 $Sign = [bool]($env:SIGN_PFX_BASE64 -and $env:SIGN_PFX_PASSWORD)
+if ($RequireSignature -and -not $Sign) { throw 'SIGN_PFX_BASE64 and SIGN_PFX_PASSWORD are required when -RequireSignature is set.' }
 $Pfx = Join-Path $env:TEMP "mnscloud-agent-signing.pfx"
 function Set-Signature([string]$Path) {
   if (-not $Sign) { return }
   $tool = Find-SignTool
-  Invoke-Native "Signing $Path" { & $tool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $Pfx /p $env:SIGN_PFX_PASSWORD $Path }
+  try { Invoke-Native "Signing $Path" { & $tool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $Pfx /p $env:SIGN_PFX_PASSWORD $Path } }
+  catch { if ($RequireSignature) { throw }; Write-Warning "Signing $Path failed: $_" }
+}
+
+function Assert-Signature([string]$Path) {
+  if (-not $RequireSignature) { return }
+  $signature = Get-AuthenticodeSignature $Path
+  if ($signature.Status -ne 'Valid') { throw "Authenticode signature is not valid for $Path ($($signature.Status))." }
+  if ($env:SIGNER_SUBJECT -and $signature.SignerCertificate.Subject -ne $env:SIGNER_SUBJECT) {
+    throw "Unexpected signer subject for $Path: $($signature.SignerCertificate.Subject)"
+  }
 }
 
 Push-Location $Root
@@ -60,6 +72,9 @@ try {
       -o $msi
   }
   Set-Signature $msi
+  Assert-Signature $agentExe
+  Assert-Signature $svcExe
+  Assert-Signature $msi
   @{ version = $Version; buildRef = $env:GITHUB_SHA; buildDate = (Get-Date).ToUniversalTime().ToString("o"); updateChannel = "stable" } |
     ConvertTo-Json | Set-Content (Join-Path $Dist "build.json") -Encoding UTF8
   Copy-Item VERSION (Join-Path $Dist "VERSION") -Force

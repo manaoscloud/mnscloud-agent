@@ -121,7 +121,7 @@ Deno.test("main Windows privileged call sites use manifest-compatible parameter 
   }
   for (
     const [id, params] of [
-      ["crowdsec-install", { installChocolatey: true }],
+      ["crowdsec-install", {}],
       ["crowdsec-collection-install", { collection: "crowdsecurity/windows" }],
       ["crowdsec-firewall-enable", { confirm: true }],
       ["crowdsec-services-start", { confirm: true }],

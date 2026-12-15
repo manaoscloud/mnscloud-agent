@@ -10,6 +10,11 @@ MSI can be deployed as a GPO computer package or an Intune Win32 app. `-Proxy` a
 controlled egress and TLS inspection; install the inspection CA in the machine trust store and
 verify the EDR permits the signed MNSCloud binaries.
 
+`ENROLLMENTTOKEN` on an `msiexec` command line is visible to local process-listing tools. The
+bootstrap script intentionally omits it from the command line: it accepts the token as a
+`SecureString`, writes it in-process to the protected HKLM Install key after MSI completion, and
+restarts the LocalSystem helper, which materializes `install.json` and deletes the registry value.
+
 The MSI creates state, `updates`, and `logs` with ACLs for SYSTEM, Administrators, and the Agent
 service account. The installation directory's `staged` directory is SYSTEM/Administrators-only; the
 Agent service cannot write staged MSI files or rollback state. The MSI also creates
@@ -26,6 +31,11 @@ installation directory. It monitors `health.json` after the update; a matching s
 commits, while a ten-minute timeout reinstalls `previous.msi` once. Keep the previous MSI for
 rollback, or reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`;
 `-KeepState` retains identity state.
+
+CrowdSec installation requires Chocolatey to already exist at
+`%ProgramData%\chocolatey\bin\choco.exe`; the LocalSystem helper never bootstraps Chocolatey from
+the internet. The signed Windows package build requires a signing certificate in CI and release
+automation skips Windows assets with a warning when the release certificate is not configured.
 
 Troubleshooting: check both service states, the `MNSCloudAgent` Event Viewer source, `health.json`,
 and `agent.log`; confirm outbound HTTPS, the machine trust chain, and that the configured signer is

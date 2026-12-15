@@ -5108,35 +5108,12 @@ async function scheduleWindowsAgentUpdate(
   config: AgentConfig,
   targetRef: string,
 ) {
-  try {
-    const updatesDir = `${PROGRAM_DATA}\\MNSCloud\\Agent\\updates`;
-    await downloadWindowsUpdate(targetRef, updatesDir, {
-      privileged: (id: string, params: Record<string, unknown>, timeout: number) =>
-        runWindowsPrivileged(id as never, params as never, timeout),
-    });
-    return { code: 0, stdout: "Windows MSI update handed to helper.", stderr: "" };
-  } catch (error) {
-    if (String(error).includes("Unknown Windows privileged script")) {
-      // Legacy script installs do not have the native helper yet.
-    } else {
-      throw error;
-    }
-  }
-  const command = [
-    "Start-Sleep -Seconds 2",
-    `Set-Location ${powerShellQuote(config.updateRepoDir)}`,
-    `.\\scripts\\update-agent-windows.ps1 -Version ${powerShellQuote(targetRef)}`,
-  ].join("; ");
-  const script = [
-    "Start-Process",
-    "-FilePath powershell.exe",
-    "-WindowStyle Hidden",
-    "-ArgumentList",
-    powerShellQuote(
-      `-NoProfile -ExecutionPolicy Bypass -Command ${powerShellQuote(command)}`,
-    ),
-  ].join(" ");
-  return await runPowerShell(script, Math.max(config.commandTimeoutMs, 15_000));
+  const updatesDir = `${PROGRAM_DATA}\\MNSCloud\\Agent\\updates`;
+  await downloadWindowsUpdate(targetRef, updatesDir, {
+    privileged: (id: string, params: Record<string, unknown>, timeout: number) =>
+      runWindowsPrivileged(id as never, params as never, timeout),
+  });
+  return { code: 0, stdout: "Windows MSI update handed to helper.", stderr: "" };
 }
 
 async function executeRuntimeUpdateJob(
@@ -6528,28 +6505,6 @@ async function installCyberSecurityStack(
   };
 }
 
-async function installChocolateyIfAllowed(
-  payload: Record<string, unknown> | null | undefined,
-  timeoutMs: number,
-) {
-  if (await commandAvailable("choco")) {
-    return await stepResult(
-      "Chocolatey already available",
-      "Chocolatey is already installed.",
-    );
-  }
-  if (payload?.["installChocolatey"] !== true) {
-    throw new Error(
-      "Chocolatey is required to install CrowdSec on Windows. Install Chocolatey first or pass installChocolatey=true in the job payload.",
-    );
-  }
-  return await runPowerShellInstallStep(
-    "Install Chocolatey",
-    "Set-ExecutionPolicy Bypass -Scope Process -Force; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; Invoke-Expression ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))",
-    timeoutMs,
-  );
-}
-
 async function runPowerShellInstallStep(
   label: string,
   script: string,
@@ -6568,11 +6523,7 @@ async function runPowerShellInstallStep(
       : label === "Restart CrowdSec services"
       ? "crowdsec-services-restart"
       : "crowdsec-install";
-    const params = collection
-      ? { collection }
-      : id === "crowdsec-install"
-      ? { installChocolatey: true }
-      : { confirm: true };
+    const params = collection ? { collection } : id === "crowdsec-install" ? {} : { confirm: true };
     result = await runWindowsPrivileged(id, params, timeoutMs);
   } else {
     result = await runPowerShell(script, timeoutMs);
@@ -6644,9 +6595,6 @@ async function installWindowsCyberSecurityStack(
     "Validate operating system",
     5,
     "Validating Windows host.",
-  );
-  steps.push(
-    await installChocolateyIfAllowed(payload, Math.min(timeoutMs, 180_000)),
   );
   steps.push(
     await runStep(

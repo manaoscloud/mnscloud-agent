@@ -57,7 +57,7 @@ jobs:
         shell: pwsh
         env:
           SIGNER_SUBJECT: CN=MNSCloud CI Windows Agent
-        run: ./scripts/build-windows.ps1
+        run: ./scripts/build-windows.ps1 -RequireSignature
       - name: Verify package signatures and checksums
         shell: pwsh
         run: |

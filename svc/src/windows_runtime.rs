@@ -29,11 +29,13 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-    MoveFileExW, ReadFile, WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS,
+    CreateDirectoryW, CreateFileW, DeleteFileW, GetFileInformationByHandle,
+    GetFinalPathNameByHandleW, MoveFileExW, ReadFile, WriteFile, BY_HANDLE_FILE_INFORMATION,
+    CREATE_NEW,
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
-    GETFINALPATHNAMEBYHANDLE_FLAGS, MOVEFILE_REPLACE_EXISTING, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
@@ -66,7 +68,6 @@ const UPDATE_ROOT: &str = r"C:\ProgramData\MNSCloud\Agent\updates";
 const INSTALL_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Install";
 const POLICY_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Policy";
 const INSTALL_JSON: &str = r"C:\ProgramData\MNSCloud\Agent\install.json";
-const INSTALL_JSON_TMP: &str = r"C:\ProgramData\MNSCloud\Agent\install.json.tmp";
 
 pub fn run() {
     match std::env::args().nth(1).as_deref() {
@@ -207,12 +208,7 @@ fn materialize_install_json() {
         no_proxy: strings[4].clone(),
         require_signature: strings[5].clone(),
     };
-    let token_present = install_values
-        .enrollment_token
-        .as_deref()
-        .is_some_and(|value| !value.is_empty());
-    let should_write = !Path::new(INSTALL_JSON).exists() || token_present;
-    let write_ok = !should_write || write_install_json(&install_values);
+    let write_ok = write_install_json(&install_values);
     if !write_ok {
         unsafe {
             let _ = RegCloseKey(key);
@@ -309,6 +305,14 @@ fn signature_policy() -> (bool, Option<String>) {
 }
 
 fn write_install_json(values: &InstallValues) -> bool {
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\MNSCloud\Agent"));
+    let staged = install_dir.join("staged");
+    if !ensure_staged_dir(&staged) || !remove_plain_install_json() {
+        return false;
+    }
     let service_sid = virtual_service_sid(AGENT_SERVICE);
     let sddl = wide(&format!(
         "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFW;;;{service_sid})"
@@ -330,14 +334,15 @@ fn write_install_json(values: &InstallValues) -> bool {
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: false.into(),
     };
-    let temp_name = wide(INSTALL_JSON_TMP);
+    let temporary = staged.join("install.json.tmp");
+    let temp_name = wide(&temporary.to_string_lossy());
     let handle = unsafe {
         CreateFileW(
             PCWSTR(temp_name.as_ptr()),
             FILE_GENERIC_WRITE.0,
             FILE_SHARE_READ,
             Some(&attributes),
-            CREATE_ALWAYS,
+            CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
             None,
         )
@@ -360,7 +365,7 @@ fn write_install_json(values: &InstallValues) -> bool {
                 MoveFileExW(
                     PCWSTR(temp_name.as_ptr()),
                     PCWSTR(destination.as_ptr()),
-                    MOVEFILE_REPLACE_EXISTING,
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
                 )
                 .is_ok()
             }
@@ -373,6 +378,35 @@ fn write_install_json(values: &InstallValues) -> bool {
             windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
     }
     result
+}
+
+fn remove_plain_install_json() -> bool {
+    let destination = wide(INSTALL_JSON);
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(destination.as_ptr()),
+            FILE_GENERIC_READ.0,
+            FILE_SHARE_READ,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    };
+    let Ok(handle) = handle else {
+        return windows::Win32::Foundation::GetLastError() == ERROR_FILE_NOT_FOUND;
+    };
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    let valid = unsafe { GetFileInformationByHandle(handle, &mut information).is_ok() }
+        && information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+        && information.nNumberOfLinks == 1;
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    if !valid {
+        return false;
+    }
+    unsafe { DeleteFileW(PCWSTR(destination.as_ptr())).is_ok() }
 }
 
 fn log_install_error(message: &str) {
@@ -842,6 +876,7 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         version: version.into(),
         started_at: now_seconds().to_string(),
         rollback: false,
+        rollback_attempts: 0,
     };
     if !write_update_state(&staged, &state) {
         return fail("cannot write update state");
@@ -1020,8 +1055,8 @@ fn update_monitor(stopped: &Mutex<bool>) {
                     }
                     crate::UpdateAction::Rollback => {
                         let previous = staged.join("previous.msi");
-                        if previous.is_file() {
-                            let launched = Command::new("msiexec.exe")
+                        if previous.is_file() && state.rollback_attempts < 3 {
+                            let result = Command::new("msiexec.exe")
                                 .args([
                                     "/i",
                                     previous.to_string_lossy().as_ref(),
@@ -1031,13 +1066,21 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     "REINSTALLMODE=vomus",
                                 ])
                                 .spawn()
-                                .is_ok();
-                            if launched {
+                                .and_then(|mut child| wait_for_exit(&mut child, 1200));
+                            if matches!(result, Ok(Some(0 | 3010))) {
                                 let mut rolled_back = state;
                                 rolled_back.pending = false;
                                 rolled_back.rollback = true;
                                 let _ = write_update_state(&staged, &rolled_back);
                                 log_install_error("update rolled back after health timeout");
+                            } else {
+                                let mut retry = state;
+                                retry.rollback_attempts = retry.rollback_attempts.saturating_add(1);
+                                let _ = write_update_state(&staged, &retry);
+                                log_install_error(&format!(
+                                    "rollback attempt {} failed; will retry on the next monitor tick",
+                                    retry.rollback_attempts
+                                ));
                             }
                         }
                     }
@@ -1046,6 +1089,21 @@ fn update_monitor(stopped: &Mutex<bool>) {
             }
         }
         thread::sleep(Duration::from_secs(15));
+    }
+}
+
+fn wait_for_exit(child: &mut Child, timeout_seconds: u64) -> std::io::Result<Option<i32>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_seconds);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.code());
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait()?;
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 

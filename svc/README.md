@@ -43,8 +43,15 @@ that handle into `C:\Program Files\MNSCloud\Agent\staged` with a protected ACL. 
 signature policy only from the admin/SYSTEM-only HKLM Policy key, requiring the configured signer
 subject (or the compiled default) when signatures are enabled. It writes a pending `update.json`
 atomically, launches detached `msiexec` only on the staged copy, and monitors health every 15
-seconds, committing a matching healthy version or installing `previous.msi` after ten minutes. The
-transition and signature decisions are pure and unit-tested.
+seconds, committing a matching healthy version or installing `previous.msi` after ten minutes.
+Rollback waits up to 20 minutes for `msiexec` and only clears pending state for exit code 0 or 3010;
+failed attempts remain pending and are retried at most three times. Install configuration is written
+from a CREATE_NEW file in the SYSTEM/Administrators-only `staged` directory and atomically replaces
+only a plain destination file. The transition and signature decisions are pure and unit-tested.
+
+The helper does not provide a legacy PowerShell transport: when its named pipe is unavailable,
+Windows jobs fail with `Windows helper service is not available`. CrowdSec likewise requires an
+existing Chocolatey installation; it does not download or execute a remote Chocolatey bootstrap.
 
 The service writes operational events to the `MNSCloudAgent` Windows Event Log source and rotates
 `C:\ProgramData\MNSCloud\Agent\logs\svc.log` at five 5 MiB files. No tenant authorization, secrets,

@@ -147,18 +147,34 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_VERSION: ${{ needs.release.outputs.version }}
     steps:
+      - name: Check Windows signing configuration
+        id: signing
+        shell: pwsh
+        env:
+          SIGNING_CERT_CONFIGURED: ${{ secrets.SIGN_PFX_BASE64 != '' }}
+        run: |
+          if ($env:SIGNING_CERT_CONFIGURED -ne 'true') {
+            Write-Output '::warning::Windows assets skipped: signing certificate not configured'
+            "configured=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "configured=true" >> $env:GITHUB_OUTPUT
+          }
       - uses: actions/checkout@v7
+        if: steps.signing.outputs.configured == 'true'
         with:
           ref: v${{ needs.release.outputs.version }}
           persist-credentials: false
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        if: steps.signing.outputs.configured == 'true'
         with:
           deno-version: v2.x
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        if: steps.signing.outputs.configured == 'true'
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
       - name: Install WiX v5
+        if: steps.signing.outputs.configured == 'true'
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 5.0.2
@@ -166,14 +182,18 @@ jobs:
           wix extension add -g WixToolset.Util.wixext/5.0.2
           if ($LASTEXITCODE -ne 0) { throw 'wix extension failed' }
       - name: Build Windows MSI
+        if: steps.signing.outputs.configured == 'true'
         shell: pwsh
         env:
           SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
           SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+          SIGNER_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNER_SUBJECT)) { throw 'WINDOWS_SIGNER_SUBJECT is required.' }
           if ((Get-Content VERSION -Raw).Trim() -ne $env:RELEASE_VERSION) { throw 'Tag VERSION does not match the promoted release.' }
-          ./scripts/build-windows.ps1
+          ./scripts/build-windows.ps1 -RequireSignature
       - name: Upload MSI and SHA256SUMS to the GitHub Release
+        if: steps.signing.outputs.configured == 'true'
         shell: pwsh
         run: |
           $msi = "dist/mnscloud-agent-$($env:RELEASE_VERSION)-windows-x64.msi"

@@ -1,4 +1,4 @@
-import { byteBudget, readCommandOutput } from "./bounded-io.ts";
+import { byteBudget } from "./bounded-io.ts";
 
 export type WindowsPrivilegedId =
   | "windows-update-install"
@@ -180,51 +180,12 @@ async function runPipe(id: string, params: Record<string, unknown>, timeoutMs: n
   return { code: Number.isInteger(raw.code) ? raw.code as number : 1, stdout, stderr };
 }
 
-async function runLegacy(entry: ManifestEntry, params: Record<string, unknown>, timeoutMs: number) {
-  const stateDir = Deno.env.get("MNSCLOUD_AGENT_STATE_DIR") ??
-    `${Deno.env.get("ProgramData") ?? "C:\\ProgramData"}\\MNSCloud\\Agent`;
-  const path = `${stateDir}\\ps-params-${crypto.randomUUID()}.json`;
-  const installDir = Deno.env.get("MNSCLOUD_AGENT_INSTALL_DIR") ?? Deno.cwd();
-  const script = `${installDir}\\windows\\ps\\${entry.file}`;
-  await Deno.mkdir(stateDir, { recursive: true });
-  await Deno.writeTextFile(path, JSON.stringify(params));
-  try {
-    const child = new Deno.Command(Deno.env.get("MNSCLOUD_POWERSHELL") ?? "powershell.exe", {
-      args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
-      env: { ...Deno.env.toObject(), MNSCLOUD_PS_PARAMS: path },
-      stdout: "piped",
-      stderr: "piped",
-    }).spawn();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-    }, timeoutMs);
-    try {
-      const [stdout, stderr, status] = await Promise.all([
-        readCommandOutput(child.stdout, MAX_STDOUT_BYTES),
-        readCommandOutput(child.stderr, MAX_STDERR_BYTES),
-        child.status,
-      ]);
-      return {
-        code: timedOut ? 124 : status.code,
-        stdout,
-        stderr: timedOut ? "Command timed out." : stderr,
-      };
-    } finally {
-      clearTimeout(timer);
-    }
-  } finally {
-    await Deno.remove(path).catch(() => undefined);
-  }
-}
-
 export async function runWindowsPrivileged(
   id: string,
   params: Record<string, unknown>,
   timeoutMs: number,
 ) {
-  const entry = validateWindowsPrivilegedRequest(id, params);
+  validateWindowsPrivilegedRequest(id, params);
   const pipe = await openPipe();
   if (pipe) {
     try {
@@ -233,5 +194,5 @@ export async function runWindowsPrivileged(
       pipe.close?.();
     }
   }
-  return await runLegacy(entry, params, timeoutMs);
+  throw new Error("Windows helper service is not available");
 }

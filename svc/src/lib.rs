@@ -189,6 +189,8 @@ pub struct UpdateState {
     #[serde(rename = "startedAt")]
     pub started_at: String,
     pub rollback: bool,
+    #[serde(default, rename = "rollbackAttempts")]
+    pub rollback_attempts: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,6 +381,7 @@ mod tests {
             version: "1".into(),
             started_at: "100".into(),
             rollback: false,
+            rollback_attempts: 0,
         };
         assert_eq!(
             update_action(&state, Some("1"), true, Duration::ZERO),
