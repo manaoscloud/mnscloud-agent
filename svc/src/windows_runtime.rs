@@ -26,13 +26,12 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityDescriptorDacl,
-    GetSecurityDescriptorOwner, GetSecurityInfo, SetSecurityInfo, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, READ_CONTROL, SE_FILE_OBJECT, TokenUser, TOKEN_QUERY,
-    WRITE_DAC, WRITE_OWNER,
+    GetTokenInformation, SetKernelObjectSecurity, TokenUser, DACL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, DeleteFileW, GetFileInformationByHandle,
@@ -41,7 +40,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GETFINALPATHNAMEBYHANDLE_FLAGS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
@@ -882,7 +881,7 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         Some(hash)
     } else {
         None
-    }
+    };
     let destination = staged.join("current.msi");
     if !copy_candidate(candidate, &destination, hash) {
         return fail("cannot stage MSI");
@@ -966,7 +965,7 @@ fn open_staged_directory(path: &Path, access: u32) -> Option<HANDLE> {
     unsafe {
         CreateFileW(
             PCWSTR(name.as_ptr()),
-            windows::Win32::Storage::FileSystem::FILE_ACCESS_RIGHTS(access),
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
@@ -978,11 +977,21 @@ fn open_staged_directory(path: &Path, access: u32) -> Option<HANDLE> {
 }
 
 fn inspect_staged_dir(path: &Path) -> bool {
-    let Some(handle) = open_staged_directory(path, FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0)
-    else {
+    let Some(handle) = open_staged_directory(
+        path,
+        FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | WRITE_DAC.0 | WRITE_OWNER.0,
+    ) else {
         log_install_error("staged directory open failed");
         return false;
     };
+    let ok = staged_dir_secure(handle);
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    ok
+}
+
+fn staged_dir_secure(handle: HANDLE) -> bool {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     let valid_directory = unsafe { GetFileInformationByHandle(handle, &mut information).is_ok() }
         && information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
@@ -990,15 +999,11 @@ fn inspect_staged_dir(path: &Path) -> bool {
             & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0
             != 0;
     if !valid_directory {
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
         log_install_error("staged path is not a plain directory");
         return false;
     }
     let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR(std::ptr::null_mut());
     let mut owner = windows::Win32::Security::PSID::default();
-    let mut dacl = windows::Win32::Security::PACL::default();
     let security_result = unsafe {
         GetSecurityInfo(
             handle,
@@ -1006,141 +1011,101 @@ fn inspect_staged_dir(path: &Path) -> bool {
             DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION,
             Some(&mut owner),
             None,
-            Some(&mut dacl),
             None,
-            &mut descriptor,
+            None,
+            Some(&mut descriptor),
         )
     };
-    if security_result != windows::Win32::Foundation::ERROR_SUCCESS {
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
+    if security_result != ERROR_SUCCESS {
         log_install_error("staged directory security read failed");
         return false;
     }
     let mut sddl = PWSTR::null();
-    let mut length = 0_u32;
     let converted = unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             descriptor,
             SDDL_REVISION_1,
             DACL_SECURITY_INFORMATION,
             &mut sddl,
-            &mut length,
+            None,
         )
     };
     let dacl_ok = converted.is_ok()
-        && !crate::staged_dacl_needs_fix(unsafe {
-            String::from_utf16_lossy(std::slice::from_raw_parts(sddl.0, length as usize)).as_str()
-        });
+        && !sddl.is_null()
+        && unsafe { sddl.to_string() }
+            .map(|text| !crate::staged_dacl_needs_fix(&text))
+            .unwrap_or(false);
     let owner_ok = sid_is_system_or_admin(owner);
     unsafe {
         if !sddl.is_null() {
-            let _ = windows::Win32::Foundation::LocalFree(
-                windows::Win32::Foundation::HLOCAL(sddl.0 as *mut c_void),
-            );
+            let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
+                sddl.0 as *mut c_void,
+            ));
         }
-        let _ = windows::Win32::Foundation::LocalFree(
-            windows::Win32::Foundation::HLOCAL(descriptor.0),
-        );
-        let _ = CloseHandle(handle);
+        let _ =
+            windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
     }
     if dacl_ok && owner_ok {
         return true;
     }
-    repair_staged_security(path, !dacl_ok, !owner_ok)
+    let repaired = repair_staged_security(handle);
+    if !repaired {
+        log_install_error("staged directory security repair failed");
+    }
+    repaired
 }
 
 fn sid_is_system_or_admin(sid: windows::Win32::Security::PSID) -> bool {
-    if sid.is_invalid() {
+    if sid.0.is_null() {
         return false;
     }
     let mut text = PWSTR::null();
-    let result = unsafe { ConvertSidToStringSidW(sid, &mut text) };
-    let allowed = result.is_ok() && unsafe { !text.is_null() } && unsafe {
-        let mut length = 0;
-        while *text.0.add(length) != 0 {
-            length += 1;
-        }
-        let value = String::from_utf16_lossy(std::slice::from_raw_parts(text.0, length));
-        value.eq_ignore_ascii_case("S-1-5-18") || value.eq_ignore_ascii_case("S-1-5-32-544")
-    };
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) }.is_err() || text.is_null() {
+        return false;
+    }
+    let allowed = unsafe { text.to_string() }
+        .map(|value| {
+            value.eq_ignore_ascii_case("S-1-5-18") || value.eq_ignore_ascii_case("S-1-5-32-544")
+        })
+        .unwrap_or(false);
     unsafe {
-        if !text.is_null() {
-            let _ = windows::Win32::Foundation::LocalFree(
-                windows::Win32::Foundation::HLOCAL(text.0 as *mut c_void),
-            );
-        }
+        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
+            text.0 as *mut c_void,
+        ));
     }
     allowed
 }
 
-fn repair_staged_security(path: &Path, repair_dacl: bool, repair_owner: bool) -> bool {
-    let Some(handle) = open_staged_directory(
-        path,
-        FILE_READ_ATTRIBUTES.0 | READ_CONTROL.0 | WRITE_DAC.0 | WRITE_OWNER.0,
-    ) else {
-        log_install_error("staged directory repair open failed");
-        return false;
-    };
+fn repair_staged_security(handle: HANDLE) -> bool {
     let descriptor_text = wide("O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
     let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR(std::ptr::null_mut());
-    let converted = unsafe {
+    if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(descriptor_text.as_ptr()),
             SDDL_REVISION_1,
             &mut descriptor,
             None,
         )
-    };
-    if converted.is_err() {
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
+    }
+    .is_err()
+    {
         return false;
     }
-    let mut owner = windows::Win32::Security::PSID::default();
-    let mut dacl = windows::Win32::Security::PACL::default();
-    let mut defaulted = false.into();
-    let owner_read = unsafe { GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) };
-    let dacl_read = unsafe { GetSecurityDescriptorDacl(descriptor, &mut defaulted, &mut dacl, &mut defaulted) };
-    let owner_result = if repair_owner && owner_read.is_ok() {
-        unsafe {
-            SetSecurityInfo(
-                handle,
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                Some(owner),
-                None,
-                None,
-                None,
-            ) == windows::Win32::Foundation::ERROR_SUCCESS
-        }
-    } else {
-        true
-    };
-    let dacl_result = if repair_dacl && dacl_read.is_ok() {
-        unsafe {
-            SetSecurityInfo(
-                handle,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                Some(dacl),
-                None,
-            ) == windows::Win32::Foundation::ERROR_SUCCESS
-        }
-    } else {
-        true
-    };
-    unsafe {
-        let _ = windows::Win32::Foundation::LocalFree(
-            windows::Win32::Foundation::HLOCAL(descriptor.0),
-        );
-        let _ = CloseHandle(handle);
+    let applied = unsafe {
+        SetKernelObjectSecurity(
+            handle,
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        )
     }
-    owner_result && dacl_result
+    .is_ok();
+    unsafe {
+        let _ =
+            windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
+    }
+    applied
 }
 
 fn open_update_candidate(path: &Path) -> Result<std::fs::File, &'static str> {
