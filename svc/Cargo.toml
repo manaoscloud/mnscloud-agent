@@ -1,0 +1,24 @@
+[package]
+name = "mnscloud-agent-svc"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+license = "MIT"
+description = "Native Windows service and privileged helper for MNSCloud Agent"
+
+[dependencies]
+serde = { version = "1.0.217", features = ["derive"] }
+serde_json = "1.0.135"
+sha2 = "0.10.8"
+
+[build-dependencies]
+serde_json = "1.0.135"
+sha2 = "0.10.8"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58.0", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Services", "Win32_System_Threading", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_NetworkManagement_WinHttp", "Win32_System_Console"] }
+windows-service = "0.7.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
