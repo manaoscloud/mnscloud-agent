@@ -1,6 +1,7 @@
 export type WindowsUpdateDeps = {
   fetcher?: typeof fetch;
   privileged: (id: string, params: Record<string, unknown>, timeout: number) => Promise<unknown>;
+  timeoutMs?: number;
 };
 const MAX_MSI_BYTES = 512 * 1024 * 1024;
 
@@ -39,10 +40,13 @@ export async function downloadWindowsUpdate(
   const version = match[1];
   const base = `https://github.com/manaoscloud/mnscloud-agent/releases/download/${targetRef}`;
   const fetcher = deps.fetcher ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 120_000);
   const [msiResponse, sumsResponse] = await Promise.all([
-    fetcher(`${base}/mnscloud-agent-${version}-windows-x64.msi`),
-    fetcher(`${base}/SHA256SUMS`),
+    fetcher(`${base}/mnscloud-agent-${version}-windows-x64.msi`, { signal: controller.signal }),
+    fetcher(`${base}/SHA256SUMS`, { signal: controller.signal }),
   ]);
+  clearTimeout(timer);
   if (!msiResponse.ok || !sumsResponse.ok) {
     throw new Error("Windows update artifacts were not available.");
   }

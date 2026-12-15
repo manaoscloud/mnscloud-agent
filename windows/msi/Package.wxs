@@ -1,38 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="MNSCloud Agent" Manufacturer="MNSCloud" Version="!(bind.packageVersion)" UpgradeCode="8b27de3f-8055-4ce3-bd0d-7e8f2a503a88" Scope="perMachine">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <?define ServiceSid = S-1-5-80-1121963551-3657310986-1498996969-3477808975-4066092160 ?>
+  <Package Name="MNSCloud Agent" Manufacturer="MNSCloud" Version="$(var.Version)" UpgradeCode="8b27de3f-8055-4ce3-bd0d-7e8f2a503a88" Scope="perMachine">
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer MNSCloud Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Property Id="APIBASE" Secure="yes" />
-    <Property Id="ENROLLMENTTOKEN" Hidden="yes" Secure="yes" />
-    <Property Id="INSTALLLABEL" Secure="yes" />
-    <Property Id="PROXY" Secure="yes" />
-    <Property Id="NOPROXY" Secure="yes" />
-    <Property Id="REQUIRESIGNATURE" Value="1" Secure="yes" />
-    <Property Id="KEEPSTATE" Secure="yes" />
-    <Feature Id="Main" Title="MNSCloud Agent" Level="1">
-      <ComponentGroupRef Id="AgentFiles" />
-      <ComponentRef Id="AgentState" />
-      <ComponentRef Id="AgentServices" />
-    </Feature>
+    <Property Id="APIBASE" Secure="yes" /><Property Id="ENROLLMENTTOKEN" Hidden="yes" Secure="yes" /><Property Id="INSTALLLABEL" Secure="yes" /><Property Id="PROXY" Secure="yes" /><Property Id="NOPROXY" Secure="yes" /><Property Id="REQUIRESIGNATURE" Value="1" Secure="yes" /><Property Id="KEEPSTATE" Secure="yes" />
+    <Feature Id="Main" Title="MNSCloud Agent" Level="1"><ComponentGroupRef Id="AgentFiles" /><ComponentRef Id="AgentState" /><ComponentRef Id="AgentInstallData" /></Feature>
+    <InstallExecuteSequence><Custom Action="SetAddAgentGroups" After="InstallServices" Condition="NOT REMOVE" /><Custom Action="AddAgentGroups" After="SetAddAgentGroups" Condition="NOT REMOVE" /></InstallExecuteSequence>
   </Package>
   <Fragment>
-    <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="MNSCloud"><Directory Id="AgentDir" Name="Agent" /></Directory></StandardDirectory>
-    <StandardDirectory Id="CommonAppDataFolder"><Directory Id="ProgramDataMns" Name="MNSCloud"><Directory Id="AgentStateDir" Name="Agent" /></Directory></StandardDirectory>
+    <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="MNSCloud"><Directory Id="AgentDir" Name="Agent"><Directory Id="WindowsDir" Name="windows"><Directory Id="PsDir" Name="ps" /></Directory></Directory></Directory></StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder"><Directory Id="ProgramDataMns" Name="MNSCloud"><Directory Id="AgentStateDir" Name="Agent"><Directory Id="UpdatesDir" Name="updates"><Directory Id="StagedDir" Name="staged" /></Directory><Directory Id="LogsDir" Name="logs" /><Directory Id="TmpDir" Name="tmp" /></Directory></Directory></StandardDirectory>
     <ComponentGroup Id="AgentFiles" Directory="AgentDir">
-      <Component><File Source="dist\mnscloud-agent.exe" /><File Source="dist\mnscloud-agent-svc.exe" /><File Source="windows\ps\manifest.json" /><File Source="windows\ps\*.ps1" /></Component>
+      <Component Id="AgentExe" Guid="*"><File Source="dist\mnscloud-agent.exe" /></Component>
+      <Component Id="AgentSvcExe" Guid="*"><File Id="AgentSvcFile" Source="dist\mnscloud-agent-svc.exe" KeyPath="yes" /><ServiceInstall Id="AgentService" Name="MNSCloudAgent" DisplayName="MNSCloud Agent" Account="NT SERVICE\MNSCloudAgent" Start="auto" Type="ownProcess" ErrorControl="normal" Arguments="agent" /><ServiceConfig ServiceName="MNSCloudAgent" DelayedAutoStart="yes" /><util:ServiceConfig ServiceName="MNSCloudAgent" FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" ResetPeriodInDays="1" RestartServiceDelayInSeconds="60" /><ServiceInstall Id="HelperService" Name="MNSCloudAgentHelper" DisplayName="MNSCloud Agent Helper" Account="LocalSystem" Start="auto" Type="ownProcess" ErrorControl="normal" Arguments="helper" /><util:ServiceConfig ServiceName="MNSCloudAgentHelper" FirstFailureActionType="restart" SecondFailureActionType="restart" ThirdFailureActionType="restart" ResetPeriodInDays="1" RestartServiceDelayInSeconds="60" /><ServiceControl Id="AgentControl" Name="MNSCloudAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" /><ServiceControl Id="HelperControl" Name="MNSCloudAgentHelper" Start="install" Stop="both" Remove="uninstall" Wait="yes" /></Component>
+      <Component Id="AgentManifest" Guid="*"><File Source="windows\ps\manifest.json" /></Component>
+      <Files Include="windows\ps\*.ps1" Directory="PsDir" />
     </ComponentGroup>
-    <Component Id="AgentState" Directory="AgentStateDir" Guid="*">
-      <CreateFolder Permission="D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;S-1-5-80-$(var.ServiceSid))" />
-      <CreateFolder Directory="updates" Permission="D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;S-1-5-80-$(var.ServiceSid))" />
-      <CreateFolder Directory="logs" Permission="D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;S-1-5-80-$(var.ServiceSid))" />
-    </Component>
-    <Component Id="AgentServices" Directory="AgentDir" Guid="*">
-      <ServiceInstall Id="AgentService" Name="MNSCloudAgent" DisplayName="MNSCloud Agent" Account="NT SERVICE\MNSCloudAgent" Start="auto" Type="ownProcess" ErrorControl="normal" Arguments="agent" />
-      <ServiceConfig ServiceName="MNSCloudAgent" DelayedAutoStart="yes" />
-      <ServiceInstall Id="HelperService" Name="MNSCloudAgentHelper" DisplayName="MNSCloud Agent Helper" Account="LocalSystem" Start="auto" Type="ownProcess" ErrorControl="normal" Arguments="helper" />
-      <ServiceControl Id="AgentControl" Name="MNSCloudAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
-      <ServiceControl Id="HelperControl" Name="MNSCloudAgentHelper" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
-    </Component>
+    <Component Id="AgentState" Directory="AgentStateDir" Guid="*"><CreateFolder><util:PermissionEx Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder><CreateFolder Directory="UpdatesDir"><util:PermissionEx Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder><CreateFolder Directory="LogsDir"><util:PermissionEx Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder><CreateFolder Directory="TmpDir"><util:PermissionEx Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;$(var.ServiceSid))" /></CreateFolder><CreateFolder Directory="StagedDir"><util:PermissionEx Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)" /></CreateFolder></Component>
+    <Component Id="AgentInstallData" Directory="AgentDir" Guid="*"><RegistryKey Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install" ForceDeleteOnUninstall="yes"><util:PermissionEx Sddl="D:P(A;;FA;;;SY)(A;;FA;;;BA)" /><RegistryValue Name="ApiBase" Value="[APIBASE]" Type="string" /><RegistryValue Name="EnrollmentToken" Value="[ENROLLMENTTOKEN]" Type="string" /><RegistryValue Name="InstallLabel" Value="[INSTALLLABEL]" Type="string" /><RegistryValue Name="Proxy" Value="[PROXY]" Type="string" /><RegistryValue Name="NoProxy" Value="[NOPROXY]" Type="string" /><RegistryValue Name="RequireSignature" Value="[REQUIRESIGNATURE]" Type="string" /></RegistryKey></Component>
   </Fragment>
+  <Fragment><Property Id="AddAgentGroupsCommand" Value="powershell.exe -NoProfile -NonInteractive -Command &quot;Add-LocalGroupMember -SID S-1-5-32-558 -Member 'NT SERVICE\MNSCloudAgent' -ErrorAction SilentlyContinue; Add-LocalGroupMember -SID S-1-5-32-573 -Member 'NT SERVICE\MNSCloudAgent' -ErrorAction SilentlyContinue&quot; /><CustomAction Id="SetAddAgentGroups" Property="WixQuietExec64" Value="[AddAgentGroupsCommand]" /><CustomAction Id="AddAgentGroups" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" /></Fragment>
 </Wix>

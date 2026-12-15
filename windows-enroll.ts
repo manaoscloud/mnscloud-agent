@@ -26,7 +26,12 @@ function iniSection(text: string, section: string, values: Record<string, string
   if (start < 0) return `${text.trimEnd()}\n\n[${section}]\n${rendered.join("\n")}\n`;
   let end = start + 1;
   while (end < lines.length && !/^\s*\[.*\]\s*$/.test(lines[end])) end++;
-  lines.splice(start + 1, end - start - 1, ...rendered);
+  const names = new Set(Object.keys(values));
+  const retained = lines.slice(start + 1, end).filter((line) => {
+    const key = /^\s*([^=]+?)\s*=/.exec(line)?.[1]?.trim();
+    return !key || !names.has(key);
+  });
+  lines.splice(start + 1, end - start - 1, ...retained, ...rendered);
   return `${lines.join("\n").trimEnd()}\n`;
 }
 

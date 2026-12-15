@@ -187,7 +187,7 @@ Windows update:
 .\scripts\update-agent-windows.ps1 -Ref "<release-tag>"
 ```
 
-The update command fetches tags, checks out the explicit ref, reinstalls service files, preserves
+The update command downloads and verifies the explicit release MSI, preserves
 the existing Agent UUID/token, reuses the current API base URL and local install label from
 `C:\ProgramData\MNSCloud\Agent\agent.conf`, validates the existing Agent identity against the
 MNSCloud API, then restarts the `MNSCloudAgent` service wrapper. If the Agent was deleted or its
