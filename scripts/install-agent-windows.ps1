@@ -1,4 +1,4 @@
-param([string]$ApiBase=$env:MNSCLOUD_API_BASE,[SecureString]$EnrollmentToken,[string]$InstallLabel=$env:MNSCLOUD_AGENT_INSTALL_LABEL,[string]$Proxy=$env:HTTPS_PROXY,[string]$Version="latest",[string]$SignerSubject=$env:MNSCLOUD_AGENT_SIGNER_SUBJECT,[switch]$AllowUnsigned)
+param([string]$ApiBase=$env:MNSCLOUD_API_BASE,[SecureString]$EnrollmentToken,[string]$InstallLabel=$env:MNSCLOUD_AGENT_INSTALL_LABEL,[string]$Proxy=$env:HTTPS_PROXY,[string]$Version="latest",[string]$SignerThumbprint=$env:MNSCLOUD_AGENT_SIGNER_THUMBPRINT,[string]$SignerSubject=$env:MNSCLOUD_AGENT_SIGNER_SUBJECT)
 $ErrorActionPreference="Stop"
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) { throw "Run from an elevated PowerShell session." }
 function New-MnsPrivateDirectory {
@@ -34,9 +34,11 @@ Invoke-WebRequest "$root/$Version/mnscloud-agent-$ver-windows-x64.msi" -OutFile 
 $expected=((Get-Content $sums | Where-Object { $_ -match "mnscloud-agent-$ver-windows-x64\.msi" } | Select-Object -First 1) -split '\s+')[0]
 if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne $expected.ToUpperInvariant()) { throw "MSI checksum mismatch." }
 $signature=Get-AuthenticodeSignature -LiteralPath $msi
-if(-not $AllowUnsigned){
-  if($signature.Status -ne 'Valid'){ throw "MSI Authenticode signature is not valid ($($signature.Status))." }
-  if($SignerSubject -and $signature.SignerCertificate.Subject -ne $SignerSubject){ throw "Unexpected MSI signer: $($signature.SignerCertificate.Subject)" }
+if($signature.Status -ne 'Valid'){ throw "MSI Authenticode signature is not valid ($($signature.Status))." }
+$pins=@($SignerThumbprint -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
+if($pins.Count -eq 0){ throw "SignerThumbprint (or MNSCLOUD_AGENT_SIGNER_THUMBPRINT) is required: copy the install command from the App." }
+if($pins -notcontains $signature.SignerCertificate.Thumbprint.ToUpperInvariant()){ throw "Unexpected MSI signer thumbprint: $($signature.SignerCertificate.Thumbprint)" }
+if($SignerSubject -and $signature.SignerCertificate.Subject -ne $SignerSubject){ throw "Unexpected MSI signer: $($signature.SignerCertificate.Subject)" }
 }
 $legacy=Get-CimInstance Win32_Service -Filter "Name='MNSCloudAgent'" -ErrorAction SilentlyContinue
 if ($legacy -and $legacy.PathName -match 'powershell\.exe') { Stop-Service MNSCloudAgent -Force -ErrorAction SilentlyContinue; sc.exe delete MNSCloudAgent | Out-Null; Remove-Item 'C:\Program Files\MNSCloud\Agent' -Recurse -Force -ErrorAction SilentlyContinue }

@@ -55,4 +55,7 @@ rotation, list the new thumbprint in the repository variable `WINDOWS_SIGNER_THU
 release before switching certificates; administrators can override the pins with the
 `SignerThumbprints` value of `HKLM\SOFTWARE\MNSCloud\Agent\Policy`. The bootstrap script downloads
 into a fresh directory under `%ProgramData%\MNSCloud` that only SYSTEM and Administrators can reach,
-and verifies the MSI signature before running `msiexec` (`-SignerSubject` pins the subject).
+and runs `msiexec` only for a `Valid` Authenticode signature whose thumbprint is in the required
+`-SignerThumbprint` list (`MNSCLOUD_AGENT_SIGNER_THUMBPRINT`; the App install command supplies it).
+A staged MSI becomes the rollback package only after its update committed; a failed candidate is
+discarded, and a successful rollback restores the verified previous MSI as the current package.

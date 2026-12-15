@@ -884,6 +884,19 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     }
     let previous = staged.join("previous.msi");
     let current = staged.join("current.msi");
+    let recorded = fs::read_to_string(staged.join("update.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<crate::UpdateState>(&text).ok());
+    if recorded.as_ref().is_some_and(|state| state.pending) {
+        return fail("an update is already pending");
+    }
+    if current.exists() && !crate::staged_current_is_known_good(recorded.as_ref()) {
+        // A failed or unverified candidate must never become the rollback package.
+        if fs::remove_file(&current).is_err() {
+            return fail("cannot discard unverified staged MSI");
+        }
+    }
+    let _ = fs::remove_file(&previous);
     let previous_sha256 = if current.exists() {
         let hash = match hash_staged_file(&current) {
             Some(hash) => hash,
@@ -898,6 +911,10 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     };
     let destination = staged.join("current.msi");
     if !copy_candidate(candidate, &destination, hash) {
+        let _ = fs::remove_file(&destination);
+        if previous_sha256.is_some() {
+            let _ = fs::rename(&previous, &current);
+        }
         return fail("cannot stage MSI");
     }
     let state = crate::UpdateState {
@@ -1277,6 +1294,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                             || !previous.is_file()
                             || state.rollback_attempts >= 3
                         {
+                            let _ = fs::remove_file(staged.join("current.msi"));
                             let mut failed = state;
                             failed.pending = false;
                             failed.failed = true;
@@ -1304,9 +1322,14 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 .spawn()
                                 .and_then(|mut child| wait_for_exit(&mut child, 1200));
                             if matches!(result, Ok(Some(0 | 3010))) {
+                                // The verified previous package becomes the known-good current.msi;
+                                // the failed candidate is discarded.
+                                let restored = fs::rename(&previous, staged.join("current.msi")).is_ok();
                                 let mut rolled_back = state;
                                 rolled_back.pending = false;
                                 rolled_back.rollback = true;
+                                rolled_back.failed = !restored;
+                                rolled_back.previous_sha256 = None;
                                 let _ = write_update_state(&staged, &rolled_back);
                                 log_install_error("update rolled back after health timeout");
                             } else {

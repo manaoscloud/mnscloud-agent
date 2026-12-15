@@ -233,6 +233,12 @@ pub enum UpdateAction {
     Rollback,
 }
 
+/// The staged current.msi is a known-good rollback package only when the last recorded update
+/// finished (committed or rolled back to a verified package), never while pending or after failing.
+pub fn staged_current_is_known_good(state: Option<&UpdateState>) -> bool {
+    state.is_some_and(|state| !state.pending && !state.failed)
+}
+
 pub fn update_action(
     state: &UpdateState,
     health_version: Option<&str>,
@@ -514,6 +520,21 @@ mod tests {
         assert!(!staged_dacl_needs_fix("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
         assert!(staged_dacl_needs_fix("D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
         assert!(staged_dacl_needs_fix("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;WD)"));
+    }
+
+    #[test]
+    fn only_finished_updates_leave_a_known_good_package() {
+        let mut state: UpdateState = serde_json::from_str(
+            r#"{"pending":false,"version":"1.2.3","startedAt":"100","rollback":false}"#,
+        )
+        .unwrap();
+        assert!(staged_current_is_known_good(Some(&state)));
+        state.failed = true;
+        assert!(!staged_current_is_known_good(Some(&state)));
+        state.failed = false;
+        state.pending = true;
+        assert!(!staged_current_is_known_good(Some(&state)));
+        assert!(!staged_current_is_known_good(None));
     }
 
     #[test]
