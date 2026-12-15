@@ -6,8 +6,19 @@ name = "mnscloud-agent-svc"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sha1",
  "serde_json",
  "sha2",
  "windows",
  "windows-service",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]

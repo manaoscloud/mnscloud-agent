@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,15 +11,18 @@ pub struct AgentConfig {
     pub proxy: Option<String>,
     pub no_proxy: Option<String>,
     pub require_signature: bool,
+    pub require_signature_explicit: bool,
     pub signer_subject: Option<String>,
 }
 
 impl Default for AgentConfig {
-    fn default() -> Self { Self { proxy: None, no_proxy: None, require_signature: true, signer_subject: None } }
+    fn default() -> Self {
+        Self { proxy: None, no_proxy: None, require_signature: true, require_signature_explicit: false, signer_subject: None }
+    }
 }
 
 pub fn parse_config(input: &str) -> AgentConfig {
-    let mut c = AgentConfig::default();
+    let mut config = AgentConfig::default();
     let mut section = "";
     for raw in input.lines() {
         let line = raw.trim();
@@ -26,40 +30,54 @@ pub fn parse_config(input: &str) -> AgentConfig {
             section = &line[1..line.len() - 1];
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
+        let Some((key, value)) = line.split_once('=') else { continue };
         let value = value.trim().trim_matches('"');
-        match (section, key) {
-            ("agent", "proxy") if !value.is_empty() => c.proxy = Some(value.to_owned()),
-            ("agent", "no_proxy") if !value.is_empty() => c.no_proxy = Some(value.to_owned()),
-            ("update", "require_signature") => c.require_signature = !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
-            ("update", "signer_subject") if !value.is_empty() => c.signer_subject = Some(value.to_owned()),
+        match (section, key.trim()) {
+            ("agent", "proxy") if !value.is_empty() => config.proxy = Some(value.to_owned()),
+            ("agent", "no_proxy") if !value.is_empty() => config.no_proxy = Some(value.to_owned()),
+            ("update", "require_signature") => {
+                config.require_signature_explicit = true;
+                config.require_signature = !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no");
+            }
+            ("update", "signer_subject") if !value.is_empty() => config.signer_subject = Some(value.to_owned()),
             _ => {}
         }
     }
-    c
+    config
 }
 
 #[derive(Debug, Deserialize)]
-pub struct PipeRequest { pub v: u8, pub id: String, pub params: Value, #[serde(rename = "requestId")] pub request_id: String }
+pub struct PipeRequest {
+    pub v: u8,
+    pub id: String,
+    pub params: Value,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+}
+
 #[derive(Debug, Serialize, PartialEq)]
-pub struct PipeResponse { pub v: u8, #[serde(rename = "requestId")] pub request_id: String, pub code: u16, pub stdout: String, pub stderr: String }
+pub struct PipeResponse {
+    pub v: u8,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub code: u16,
+    pub stdout: String,
+    pub stderr: String,
+}
+
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_OUTPUT: usize = 1024 * 1024;
 
 pub fn parse_request(line: &[u8]) -> Result<PipeRequest, &'static str> {
-    if line.len() > MAX_REQUEST {
-        return Err("request too large");
-    }
+    if line.len() > MAX_REQUEST { return Err("request too large"); }
     let request: PipeRequest = serde_json::from_slice(line).map_err(|_| "invalid JSON")?;
     if request.v != 1 || request.id.is_empty() || request.request_id.is_empty() { return Err("invalid request"); }
     Ok(request)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Script { pub id: &'static str, pub params: &'static str, pub source: &'static str }
+
 include!(concat!(env!("OUT_DIR"), "/scripts.rs"));
 
 fn type_matches(value: &Value, kind: &str) -> bool {
@@ -67,29 +85,22 @@ fn type_matches(value: &Value, kind: &str) -> bool {
         "string" => value.is_string(),
         "boolean" => value.is_boolean(),
         "integer" => value.as_i64().is_some(),
-        "string[]" => value
-            .as_array()
-            .is_some_and(|a| a.iter().all(Value::is_string)),
+        "string[]" => value.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
         _ => false,
     }
 }
+
 pub fn validate_script(id: &str, params: &Value) -> Result<&'static Script, &'static str> {
-    let script = SCRIPTS.iter().find(|s| s.id == id).ok_or("unknown script")?;
+    let script = SCRIPTS.iter().find(|script| script.id == id).ok_or("unknown script")?;
     let schema: BTreeMap<String, Value> = serde_json::from_str(script.params).map_err(|_| "invalid schema")?;
     let object = params.as_object().ok_or("params must be object")?;
-    if object.len() != schema.len() {
-        return Err("params do not match schema");
-    }
+    if object.len() != schema.len() { return Err("params do not match schema"); }
     for (key, spec) in schema {
         let kind = spec["type"].as_str().ok_or("invalid schema")?;
         let value = object.get(&key).ok_or("missing parameter")?;
-        if !type_matches(value, kind) {
-            return Err("parameter type mismatch");
-        }
-        if let Some(enums) = spec["enum"].as_array()
-            && !enums.iter().any(|v| v == value)
-        {
-            return Err("parameter value not allowed");
+        if !type_matches(value, kind) { return Err("parameter type mismatch"); }
+        if let Some(enums) = spec["enum"].as_array() {
+            if !enums.iter().any(|item| item == value) { return Err("parameter value not allowed"); }
         }
     }
     Ok(script)
@@ -97,24 +108,37 @@ pub fn validate_script(id: &str, params: &Value) -> Result<&'static Script, &'st
 
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
-    let mut file = std::fs::File::open(path)?; let mut hasher = Sha256::new(); let mut buf = [0_u8; 64 * 1024];
-    loop { let n = file.read(&mut buf)?; if n == 0 { break; } hasher.update(&buf[..n]); }
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 { break; }
+        hasher.update(&buffer[..read]);
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct UpdateState { pub pending: bool, pub version: String, #[serde(rename = "startedAt")] pub started_at: String, pub rollback: bool }
+pub struct UpdateState {
+    pub pending: bool,
+    pub version: String,
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
+    pub rollback: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateAction { Wait, Commit, Rollback }
+
 pub fn update_action(state: &UpdateState, health_version: Option<&str>, health_ok: bool, elapsed: Duration) -> UpdateAction {
     if !state.pending { return UpdateAction::Wait; }
     if health_ok && health_version == Some(state.version.as_str()) { UpdateAction::Commit }
-    else if elapsed >= Duration::from_secs(600) { UpdateAction::Rollback } else { UpdateAction::Wait }
+    else if elapsed >= Duration::from_secs(600) { UpdateAction::Rollback }
+    else { UpdateAction::Wait }
 }
 
-pub fn parse_started_at(value: &str) -> Option<u64> {
-    value.parse().ok()
-}
+pub fn parse_started_at(value: &str) -> Option<u64> { value.parse().ok() }
 
 pub fn elapsed_since(started_at: &str, now: u64) -> Option<Duration> {
     parse_started_at(started_at).map(|started| Duration::from_secs(now.saturating_sub(started)))
@@ -122,18 +146,40 @@ pub fn elapsed_since(started_at: &str, now: u64) -> Option<Duration> {
 
 pub fn valid_version(value: &str) -> bool {
     let mut parts = value.split('.');
-    let valid_part = |part: Option<&str>| {
-        part.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-    };
+    let valid_part = |part: Option<&str>| part.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
     valid_part(parts.next()) && valid_part(parts.next()) && valid_part(parts.next()) && parts.next().is_none()
 }
 
-pub fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
-}
+pub fn valid_sha256(value: &str) -> bool { value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()) }
 
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1_u64.checked_shl(attempt.min(8)).unwrap_or(256).min(300))
+}
+
+pub fn virtual_service_sid(service_name: &str) -> String {
+    let uppercase = service_name.to_ascii_uppercase();
+    let utf16: Vec<u8> = uppercase.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let digest = Sha1::digest(utf16);
+    let words = digest.chunks_exact(4).map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]).to_string());
+    format!("S-1-5-80-{}", words.collect::<Vec<_>>().join("-"))
+}
+
+pub fn canonical_windows_path(value: &str) -> String { value.replace('/', "\\").to_ascii_lowercase() }
+
+pub fn expected_agent_path(actual: &str, install_dir: &str) -> bool {
+    let expected = format!(r"{}\mnscloud-agent.exe", install_dir.trim_end_matches(['\\', '/']));
+    canonical_windows_path(actual) == canonical_windows_path(&expected)
+}
+
+pub fn authorized_token_sid(sid: &str, service_sid: &str) -> bool {
+    sid.eq_ignore_ascii_case(service_sid) || sid.eq_ignore_ascii_case("S-1-5-18")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthenticodeResult { pub status: String, pub subject: String, pub thumbprint: String }
+
+pub fn accepts_signature(result: &AuthenticodeResult, require_signature: bool, signer_subject: Option<&str>) -> bool {
+    !require_signature || (result.status == "Valid" && signer_subject.is_none_or(|s| result.subject == s))
 }
 
 #[cfg(windows)]
@@ -142,30 +188,36 @@ pub mod windows_runtime;
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn config_defaults_and_overrides() {
-        let c = parse_config("[agent]\nproxy = http://proxy\n[update]\nrequire_signature=false\nsigner_subject=CN=x");
-        assert_eq!(c.proxy.as_deref(), Some("http://proxy"));
-        assert!(!c.require_signature);
-        assert_eq!(c.signer_subject.as_deref(), Some("CN=x"));
+        let config = parse_config("[agent]\nproxy = http://proxy\n[update]\nrequire_signature=false\nsigner_subject=CN=x");
+        assert_eq!(config.proxy.as_deref(), Some("http://proxy"));
+        assert!(!config.require_signature);
+        assert!(config.require_signature_explicit);
+        assert_eq!(config.signer_subject.as_deref(), Some("CN=x"));
     }
+
     #[test]
     fn validates_manifest_schema() {
         assert!(validate_script("windows-posture", &serde_json::json!({})).is_ok());
         assert!(validate_script("defender-update", &serde_json::json!({"action":"quick_scan"})).is_err());
     }
+
     #[test]
     fn request_limits_and_shape() {
-        let r = parse_request(br#"{"v":1,"id":"x","params":{},"requestId":"r"}"#).unwrap();
-        assert_eq!(r.id, "x");
+        let request = parse_request(br#"{"v":1,"id":"x","params":{},"requestId":"r"}"#).unwrap();
+        assert_eq!(request.id, "x");
         assert!(parse_request(&vec![b'x'; MAX_REQUEST + 1]).is_err());
     }
+
     #[test]
     fn update_state_transitions() {
-        let s = UpdateState { pending: true, version: "1".into(), started_at: "100".into(), rollback: false };
-        assert_eq!(update_action(&s, Some("1"), true, Duration::ZERO), UpdateAction::Commit);
-        assert_eq!(update_action(&s, Some("2"), true, Duration::from_secs(600)), UpdateAction::Rollback);
+        let state = UpdateState { pending: true, version: "1".into(), started_at: "100".into(), rollback: false };
+        assert_eq!(update_action(&state, Some("1"), true, Duration::ZERO), UpdateAction::Commit);
+        assert_eq!(update_action(&state, Some("2"), true, Duration::from_secs(600)), UpdateAction::Rollback);
     }
+
     #[test]
     fn elapsed_and_validation_are_strict() {
         assert_eq!(elapsed_since("100", 160), Some(Duration::from_secs(60)));
@@ -175,6 +227,27 @@ mod tests {
         assert!(valid_sha256(&"a".repeat(64)));
         assert!(!valid_sha256("deadbeef"));
     }
+
+    #[test]
+    fn service_sid_known_vector() {
+        assert_eq!(virtual_service_sid("TrustedInstaller"), "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+    }
+
+    #[test]
+    fn client_identity_comparisons_are_case_insensitive() {
+        assert!(expected_agent_path(r"C:\Program Files\MNSCloud\Agent\MNSCLOUD-AGENT.EXE", r"C:\Program Files\MNSCloud\Agent"));
+        assert!(authorized_token_sid("s-1-5-18", "S-1-5-80-1-2-3-4-5"));
+        assert!(!authorized_token_sid("S-1-5-32-545", "S-1-5-80-1-2-3-4-5"));
+    }
+
+    #[test]
+    fn signature_decision_is_strict() {
+        let valid = AuthenticodeResult { status: "Valid".into(), subject: "CN=MNSCloud".into(), thumbprint: "abc".into() };
+        assert!(accepts_signature(&valid, true, Some("CN=MNSCloud")));
+        assert!(!accepts_signature(&valid, true, Some("CN=Other")));
+        assert!(accepts_signature(&valid, false, Some("CN=Other")));
+    }
+
     #[test]
     fn backoff_is_bounded() {
         assert_eq!(backoff(0), Duration::from_secs(1));

@@ -1,7 +1,11 @@
 //! Windows service and helper adapters. Policy is kept in the platform-neutral library.
 #![cfg(windows)]
 
-use crate::{backoff, parse_config, parse_request, valid_sha256, valid_version, validate_script, PipeResponse, MAX_OUTPUT};
+use crate::{
+    accepts_signature, authorized_token_sid, backoff, expected_agent_path,
+    parse_config, parse_request, valid_sha256, valid_version, validate_script,
+    virtual_service_sid, AuthenticodeResult, PipeResponse, MAX_OUTPUT,
+};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -16,7 +20,12 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVA
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Storage::FileSystem::FILE_FLAG_FIRST_PIPE_INSTANCE;
 use windows::Win32::System::IO::{ReadFile, WriteFile};
-use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_ACCESS_DUPLEX, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
+use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
+use windows::Win32::Storage::FileSystem::QueryFullProcessImageNameW;
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::core::PWSTR;
 use windows_service::service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType};
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle};
 use windows_service::service_dispatcher;
@@ -105,13 +114,18 @@ fn helper_loop(stopped: &Mutex<bool>) {
 
 fn create_pipe() -> windows::core::Result<HANDLE> {
     let name = wide(PIPE);
-    let sddl = wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-80-0000000000-0000000000-0000000000-0000000000)");
+    let service_sid = virtual_service_sid(AGENT_SERVICE);
+    let sddl = wide(&format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{service_sid})"));
     let mut descriptor = std::ptr::null_mut();
     unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut descriptor, None)?; }
     let attributes = windows::Win32::Security::SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor.cast(), bInheritHandle: false.into() };
     let result = unsafe { CreateNamedPipeW(PCWSTR(name.as_ptr()), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 4, 1024 * 1024, 64 * 1024, 1000, Some(&attributes)) };
     unsafe { let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor as isize)); }
-    result
+    if result == INVALID_HANDLE_VALUE {
+        Err(windows::core::Error::from_win32())
+    } else {
+        Ok(result)
+    }
 }
 
 fn handle_client(handle: HANDLE) {
@@ -121,7 +135,64 @@ fn handle_client(handle: HANDLE) {
 
 fn verify_client(handle: HANDLE) -> bool {
     let mut pid = 0_u32;
-    unsafe { GetNamedPipeClientProcessId(handle, &mut pid).is_ok() && pid != 0 }
+    if unsafe { GetNamedPipeClientProcessId(handle, &mut pid).is_err() } || pid == 0 {
+        return false;
+    }
+    let process = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(process) => process,
+        Err(_) => return false,
+    };
+    let mut path = vec![0_u16; 32768];
+    let mut length = path.len() as u32;
+    let path_ok = unsafe {
+        QueryFullProcessImageNameW(process, 0, PWSTR(path.as_mut_ptr()), &mut length).is_ok()
+    };
+    let path_ok = if path_ok {
+        let actual = String::from_utf16_lossy(&path[..length as usize]);
+        let install_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        expected_agent_path(&actual, &install_dir.to_string_lossy())
+    } else {
+        false
+    };
+    let mut token = HANDLE::default();
+    let sid_ok = if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok() } {
+        let mut size = 0_u32;
+        unsafe {
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut size);
+        }
+        let mut data = vec![0_u8; size as usize];
+        let token_ok = unsafe {
+            GetTokenInformation(token, TokenUser, Some(data.as_mut_ptr().cast()), size, &mut size)
+                .is_ok()
+        };
+        if token_ok {
+            let user = unsafe { &*(data.as_ptr().cast::<windows::Win32::Security::TOKEN_USER>()) };
+            let mut string_sid = PWSTR::null();
+            let converted = unsafe { ConvertSidToStringSidW(user.User.Sid, &mut string_sid).is_ok() };
+            let result = if converted {
+                let sid = unsafe { string_sid.to_string() }.unwrap_or_default();
+                authorized_token_sid(&sid, &virtual_service_sid(AGENT_SERVICE))
+            } else {
+                false
+            };
+            if converted {
+                unsafe { let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(string_sid.0 as isize)); }
+            }
+            result
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    unsafe {
+        let _ = CloseHandle(token);
+        let _ = CloseHandle(process);
+    }
+    path_ok && sid_ok
 }
 
 fn process_request(handle: HANDLE) -> PipeResponse {
@@ -134,16 +205,23 @@ fn process_request(handle: HANDLE) -> PipeResponse {
 }
 
 fn execute_script(source: &str, params: &serde_json::Value, request_id: &str, id: &str) -> PipeResponse {
-    let encoded = base64_utf16(source);
+    let source = source.replace(
+        "Get-Content -Raw -LiteralPath $env:MNSCLOUD_PS_PARAMS | ConvertFrom-Json",
+        "$env:MNSCLOUD_PS_PARAMS | ConvertFrom-Json",
+    ).replace(
+        "Get-Content -Raw $env:MNSCLOUD_PS_PARAMS|ConvertFrom-Json",
+        "$env:MNSCLOUD_PS_PARAMS|ConvertFrom-Json",
+    );
+    let encoded = base64_utf16(&source);
     let timeout = if id == "windows-update-install" { 1800 } else { 600 };
-    let dir = PathBuf::from(r"C:\ProgramData\MNSCloud\Agent\tmp");
-    let _ = fs::create_dir_all(&dir);
-    let params_path = dir.join(format!("params-{}.json", safe_name(request_id)));
     let result = (|| -> std::io::Result<(bool, String, String)> {
-        fs::write(&params_path, params.to_string())?;
-        let result = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded]).env("MNSCLOUD_PS_PARAMS", &params_path).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().and_then(|mut child| collect_child(&mut child, timeout));
-        let _ = fs::remove_file(&params_path);
-        result
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &encoded])
+            .env("MNSCLOUD_PS_PARAMS", params.to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(|mut child| collect_child(&mut child, timeout))
     })();
     match result { Ok((success, stdout, stderr)) => PipeResponse { v: 1, request_id: request_id.into(), code: if success { 0 } else { 1 }, stdout, stderr }, Err(error) => PipeResponse { v: 1, request_id: request_id.into(), code: 1, stdout: String::new(), stderr: error.to_string() } }
 }
@@ -162,21 +240,43 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     let Some(object) = params.as_object() else { return fail("params must be object"); };
     let (Some(path), Some(hash), Some(version)) = (object.get("msiPath").and_then(|v| v.as_str()), object.get("sha256").and_then(|v| v.as_str()), object.get("version").and_then(|v| v.as_str())) else { return fail("missing update parameter"); };
     if !valid_sha256(hash) || !valid_version(version) { return fail("invalid hash or version"); }
-    let candidate = PathBuf::from(path); let root = Path::new(UPDATE_ROOT);
+    let candidate = PathBuf::from(path);
+    let root = Path::new(UPDATE_ROOT);
     if !candidate.starts_with(root) || candidate.file_name().is_none() || crate::sha256_file(&candidate).map(|actual| actual.eq_ignore_ascii_case(hash)) != Ok(true) { return fail("invalid MSI path or hash"); }
-    let staged = root.join("staged"); let _ = fs::create_dir_all(&staged); let destination = staged.join("current.msi");
+    let staged = root.join("staged");
+    let _ = fs::create_dir_all(&staged);
+    let previous = staged.join("previous.msi");
+    if staged.join("current.msi").exists() && fs::copy(staged.join("current.msi"), &previous).is_err() {
+        return fail("cannot preserve previous MSI");
+    }
+    let destination = staged.join("current.msi");
     if fs::copy(&candidate, &destination).is_err() || crate::sha256_file(&destination).map(|actual| actual.eq_ignore_ascii_case(hash)) != Ok(true) { return fail("cannot stage MSI"); }
     let state = crate::UpdateState { pending: true, version: version.into(), started_at: now_seconds().to_string(), rollback: false };
     if fs::write(root.join("update.json"), serde_json::to_vec(&state).unwrap_or_default()).is_err() { return fail("cannot write update state"); }
+    let config = parse_config(&fs::read_to_string(CONFIG).unwrap_or_default());
+    if !config.require_signature && !config.require_signature_explicit {
+        return fail("signature bypass must be explicit");
+    }
+    if config.require_signature && !verify_authenticode(&destination, config.signer_subject.as_deref()) { return fail("MSI signature verification failed"); }
     let launched = Command::new("msiexec.exe").args(["/i", destination.to_string_lossy().as_ref(), "/qn", "/norestart", "REINSTALL=ALL", "REINSTALLMODE=vomus"]).spawn().is_ok();
     PipeResponse { v: 1, request_id: request_id.into(), code: if launched { 0 } else { 1 }, stdout: String::new(), stderr: if launched { String::new() } else { "cannot launch msiexec".into() } }
 }
 
 fn error(message: &str, code: u16) -> PipeResponse { PipeResponse { v: 1, request_id: String::new(), code, stdout: String::new(), stderr: message.into() } }
 fn bounded(mut bytes: Vec<u8>) -> String { bytes.truncate(MAX_OUTPUT); String::from_utf8_lossy(&bytes).into_owned() }
-fn safe_name(value: &str) -> String { let name: String = value.chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect(); if name.is_empty() { "request".into() } else { name } }
 fn wide(value: &str) -> Vec<u16> { OsStr::new(value).encode_wide().chain(std::iter::once(0)).collect() }
 fn now_seconds() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
 fn base64_utf16(value: &str) -> String { base64(&value.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()) }
 fn base64(bytes: &[u8]) -> String { const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; let mut result = String::new(); for c in bytes.chunks(3) { let n = ((c[0] as u32) << 16) | ((c.get(1).copied().unwrap_or(0) as u32) << 8) | c.get(2).copied().unwrap_or(0) as u32; result.push(T[(n >> 18 & 63) as usize] as char); result.push(T[(n >> 12 & 63) as usize] as char); result.push(if c.len() > 1 { T[(n >> 6 & 63) as usize] as char } else { '=' }); result.push(if c.len() > 2 { T[(n & 63) as usize] as char } else { '=' }); } result }
 fn rotate_log(path: &Path, limit: u64, count: usize) { if fs::metadata(path).map(|m| m.len() >= limit).unwrap_or(false) { for i in (1..=count).rev() { let _ = fs::rename(path.with_extension(format!("log.{i}")), path.with_extension(format!("log.{}", i + 1))); } let _ = fs::rename(path, path.with_extension("log.1")); } }
+
+fn verify_authenticode(path: &Path, signer_subject: Option<&str>) -> bool {
+    let script = r#"$s=Get-AuthenticodeSignature -LiteralPath $env:MNSCLOUD_STAGED_MSI; [ordered]@{status=[string]$s.Status;subject=[string]$s.SignerCertificate.Subject;thumbprint=[string]$s.SignerCertificate.Thumbprint}|ConvertTo-Json -Compress"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("MNSCLOUD_STAGED_MSI", path)
+        .output();
+    let Ok(output) = output else { return false };
+    let Ok(result) = serde_json::from_slice::<AuthenticodeResult>(&output.stdout) else { return false };
+    accepts_signature(&result, true, signer_subject)
+}

@@ -5,7 +5,8 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let manifest_path = root.join("../windows/ps/manifest.json");
     let manifest = fs::read_to_string(&manifest_path).expect("read PowerShell manifest");
-    let json: serde_json::Value = serde_json::from_str(&manifest).expect("parse PowerShell manifest");
+    let json: serde_json::Value =
+        serde_json::from_str(&manifest).expect("parse PowerShell manifest");
     let mut output = String::from("pub static SCRIPTS: &[Script] = &[\n");
     for script in json["scripts"].as_array().expect("scripts array") {
         let id = script["id"].as_str().expect("script id");
@@ -15,7 +16,7 @@ fn main() {
         let source = fs::read_to_string(&path).expect("read PowerShell script");
         let actual = format!("{:x}", Sha256::digest(source.as_bytes()));
         assert_eq!(actual, expected, "hash mismatch for {file}");
-        let params = serde_json::to_string(&script["params"]).unwrap();
+        let params = serde_json::to_string(&script["params"]).expect("serialize script schema");
         output.push_str(&format!(
             "    Script {{ id: {id:?}, params: {params:?}, source: include_str!({path:?}) }},\n"
         ));
