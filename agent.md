@@ -458,7 +458,6 @@ Capabilities are stable, granular names. Examples:
 - `security.crowdsec.manage`
 - `security.windows.firewall.manage`
 - `security.windows.defender.manage`
-- `shell.exec`
 
 The Agent declares capabilities in heartbeat requests. The API uses capabilities together with
 assignments to decide which jobs may be delivered.
