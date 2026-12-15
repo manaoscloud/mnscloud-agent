@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 def service_sid(name: str) -> str:
-    digest = hashlib.sha1(name.upper().encode("utf-16le")).digest()
+    digest = hashlib.sha1(name.upper().encode("utf-16le")).digest()  # NOSONAR: Windows derives NT SERVICE SIDs with SHA-1 (not a security hash here)
     words = [str(int.from_bytes(digest[i:i + 4], "little")) for i in range(0, 20, 4)]
     return "S-1-5-80-" + "-".join(words)
 
