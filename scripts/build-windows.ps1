@@ -36,7 +36,10 @@ function Set-Signature([string]$Path) {
 function Assert-Signature([string]$Path) {
   if (-not $RequireSignature) { return }
   $signature = Get-AuthenticodeSignature $Path
-  if ($signature.Status -ne 'Valid') { throw "Authenticode signature is not valid for $Path ($($signature.Status))." }
+  # A provisional self-signed certificate is not in the build host root store ("UnknownError");
+  # it is accepted only when its thumbprint is pinned (checked below).
+  $allowed = if ($env:MNSCLOUD_SIGNER_THUMBPRINTS) { @('Valid', 'UnknownError') } else { @('Valid') }
+  if ($signature.Status -notin $allowed) { throw "Authenticode signature is not valid for $Path ($($signature.Status))." }
   if ($env:SIGNER_SUBJECT -and $signature.SignerCertificate.Subject -ne $env:SIGNER_SUBJECT) {
     throw "Unexpected signer subject for ${Path}: $($signature.SignerCertificate.Subject)"
   }

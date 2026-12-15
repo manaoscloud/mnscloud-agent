@@ -350,7 +350,15 @@ pub fn accepts_signature(result: &AuthenticodeResult, policy: &SignaturePolicy) 
             .thumbprints
             .iter()
             .any(|pin| pin.eq_ignore_ascii_case(result.thumbprint.trim()));
-    result.status == "Valid" && subject_ok && thumbprint_ok
+    // A publicly trusted chain is "Valid". A provisional MNSCloud certificate (self-signed, not in
+    // the machine root store) reports "UnknownError" while the signature itself is intact; it is
+    // accepted only when the signer thumbprint is pinned, which is a stronger check than public
+    // trust. Tampered files report "HashMismatch" and unsigned files "NotSigned": never accepted.
+    // With a thumbprint pin the subject check is redundant and would block a certificate switch
+    // (the new certificate has another subject), so the pin alone decides.
+    let pinned = !policy.thumbprints.is_empty() && thumbprint_ok;
+    let status_ok = result.status == "Valid" || (pinned && result.status == "UnknownError");
+    status_ok && (pinned || subject_ok) && thumbprint_ok
 }
 
 #[cfg(windows)]
@@ -521,6 +529,18 @@ mod tests {
             &policy(Some("CN=MNSCloud"), vec![])
         ));
         assert!(accepts_signature(&valid, &SignaturePolicy::default()));
+        assert!(accepts_signature(&valid, &policy(Some("CN=Old subject"), vec![pin.clone()])));
+        let untrusted_root = AuthenticodeResult {
+            status: "UnknownError".into(),
+            ..valid.clone()
+        };
+        assert!(accepts_signature(&untrusted_root, &policy(Some("CN=MNSCloud"), vec![pin.clone()])));
+        assert!(!accepts_signature(&untrusted_root, &policy(Some("CN=MNSCloud"), vec![])));
+        let tampered = AuthenticodeResult {
+            status: "HashMismatch".into(),
+            ..valid.clone()
+        };
+        assert!(!accepts_signature(&tampered, &policy(Some("CN=MNSCloud"), vec![pin.clone()])));
         assert_eq!(
             parse_thumbprints(&format!("{}, bad; {}", "a".repeat(40), "b".repeat(40))),
             vec!["A".repeat(40), "B".repeat(40)]
