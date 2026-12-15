@@ -123,9 +123,15 @@ fn helper_call() -> Result<(), String> {
         match result {
             Ok(handle) => break handle,
             Err(error) => {
-                let code = error.code().0 as u32;
-                if code != ERROR_FILE_NOT_FOUND.0 && code != ERROR_PIPE_BUSY.0 {
-                    return Err(format!("helper pipe open failed: os error {}", code));
+                let code = error.code();
+                if code != ERROR_FILE_NOT_FOUND.to_hresult()
+                    && code != ERROR_PIPE_BUSY.to_hresult()
+                {
+                    let win32_code = code.0 as u32 & 0xffff;
+                    return Err(format!(
+                        "helper pipe open failed: os error {}",
+                        win32_code
+                    ));
                 }
             }
         }
@@ -146,11 +152,21 @@ fn helper_call() -> Result<(), String> {
     pipe.flush()
         .map_err(|error| format!("helper pipe flush failed: {error}"))?;
     let mut response = Vec::new();
-    pipe.take(crate::MAX_REQUEST as u64 + 1)
-        .read_to_end(&mut response)
-        .map_err(|error| format!("helper pipe read failed: {error}"))?;
-    if response.len() > crate::MAX_REQUEST {
-        return Err("helper pipe response exceeds 64 KiB".into());
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let read = pipe
+            .read(&mut chunk)
+            .map_err(|error| format!("helper pipe read failed: {error}"))?;
+        if read == 0 {
+            return Err("helper pipe closed before response frame".into());
+        }
+        response.extend_from_slice(&chunk[..read]);
+        if response.len() > crate::MAX_REQUEST {
+            return Err("helper pipe response exceeds 64 KiB".into());
+        }
+        if response.contains(&b'\n') {
+            break;
+        }
     }
     let line = decode_pipe_frame(&response).map_err(str::to_owned)?;
     serde_json::from_slice::<crate::PipeResponse>(line)
@@ -625,11 +641,14 @@ fn wake_helper_pipe() {
 
 fn helper_loop(stopped: &Mutex<bool>) {
     let active = Arc::new(Mutex::new(0_u8));
-    while !*stopped.lock().expect("stop mutex") {
-        let handle = create_pipe().unwrap_or(INVALID_HANDLE_VALUE);
-        if handle == INVALID_HANDLE_VALUE {
+    let mut handle = match create_pipe(true) {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("helper pipe listener creation failed: {error}");
             return;
         }
+    };
+    while !*stopped.lock().expect("stop mutex") {
         let connected = unsafe {
             ConnectNamedPipe(handle, None).is_ok()
                 || windows::Win32::Foundation::GetLastError() == ERROR_PIPE_CONNECTED
@@ -638,12 +657,31 @@ fn helper_loop(stopped: &Mutex<bool>) {
             unsafe {
                 let _ = CloseHandle(handle);
             }
+            handle = match create_pipe(false) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    eprintln!("helper pipe listener creation failed: {error}");
+                    break;
+                }
+            };
             continue;
         }
+        let next_handle = match create_pipe(false) {
+            Ok(next_handle) => Some(next_handle),
+            Err(error) => {
+                eprintln!("helper pipe listener creation failed: {error}");
+                None
+            }
+        };
         if *stopped.lock().expect("stop mutex") {
             unsafe {
                 let _ = DisconnectNamedPipe(handle);
                 let _ = CloseHandle(handle);
+            }
+            if let Some(next_handle) = next_handle {
+                unsafe {
+                    let _ = CloseHandle(next_handle);
+                }
             }
             break;
         }
@@ -653,7 +691,11 @@ fn helper_loop(stopped: &Mutex<bool>) {
                 let _ = DisconnectNamedPipe(handle);
                 let _ = CloseHandle(handle);
             }
-            continue;
+            if let Some(next_handle) = next_handle {
+                handle = next_handle;
+                continue;
+            }
+            break;
         }
         *count += 1;
         drop(count);
@@ -664,10 +706,14 @@ fn helper_loop(stopped: &Mutex<bool>) {
             handle_client(handle);
             *active.lock().expect("active mutex") -= 1;
         });
+        let Some(next_handle) = next_handle else {
+            break;
+        };
+        handle = next_handle;
     }
 }
 
-fn create_pipe() -> windows::core::Result<HANDLE> {
+fn create_pipe(first: bool) -> windows::core::Result<HANDLE> {
     let name = wide(PIPE);
     let service_sid = agent_service_sid().ok_or_else(windows::core::Error::from_win32)?;
     let sddl = wide(&format!(
@@ -690,9 +736,13 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
     let result = unsafe {
         CreateNamedPipeW(
             PCWSTR(name.as_ptr()),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            if first {
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+            } else {
+                PIPE_ACCESS_DUPLEX
+            },
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            4,
+            5,
             1024 * 1024,
             64 * 1024,
             1000,
