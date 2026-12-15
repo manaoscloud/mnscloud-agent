@@ -58,8 +58,8 @@ try {
   # code probes optional Linux paths); writes stay limited to the state and temp directories.
   Invoke-Native "deno compile" {
     deno compile --target x86_64-pc-windows-msvc --allow-net --allow-env --allow-sys `
-      --allow-read `
-      --allow-write="C:\ProgramData\MNSCloud,$env:TEMP" `
+      --allow-read="C:\ProgramData\MNSCloud,\\.\pipe\mnscloud-agent-helper" `
+      --allow-write="C:\ProgramData\MNSCloud,$env:TEMP,\\.\pipe\mnscloud-agent-helper" `
       --allow-run="powershell.exe,msiexec.exe" `
       --include windows/ps --output $agentExe main.ts
   }
