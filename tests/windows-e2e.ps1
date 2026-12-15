@@ -114,7 +114,7 @@ const goodRef = Deno.env.get("MNSCLOUD_E2E_GOOD_REF")!; const badRef = Deno.env.
 const goodVersion = goodRef.slice(1); const badVersion = badRef.slice(1);
 const digest = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join("");
 const goodHash = await digest(goodBytes); const requests: unknown[] = [];
-let goodComplete = false; let badReady = false; let badLeased = false; let badFailed = false;
+let goodReady = false; let goodComplete = false; let badReady = false; let badLeased = false; let badFailed = false;
 async function record(request: Request, body: unknown) { requests.push({ at: new Date().toISOString(), method: request.method, path: new URL(request.url).pathname, body }); await Deno.writeTextFile(logPath, JSON.stringify(requests, null, 2)); }
 const server = Deno.serve({ hostname: "127.0.0.1", port: 0 }, async (request) => {
   const url = new URL(request.url); let body: unknown = null;
@@ -124,12 +124,13 @@ const server = Deno.serve({ hostname: "127.0.0.1", port: 0 }, async (request) =>
   if (url.pathname.endsWith("/agent/heartbeat")) return Response.json({ data: { jobs: [] } });
   if (url.pathname.endsWith("/agent/capabilities")) return Response.json({ data: { "mnscloud.agent.update": true } });
   if (url.pathname.endsWith("/agent/jobs/lease")) {
-    if (!goodComplete) return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000002", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: goodRef, targetVersion: goodVersion }], waitSeconds: 0 } });
+    if (goodReady && !goodComplete) return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000002", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: goodRef, targetVersion: goodVersion }], waitSeconds: 0 } });
     if (badReady && !badLeased && !badFailed) { badLeased = true; return Response.json({ data: { jobs: [{ jobUUID: "00000000-0000-0000-0000-000000000003", jobType: "runtime.update", product: "mnscloud-agent", capability: "mnscloud.agent.update", targetRef: badRef, targetVersion: badVersion }], waitSeconds: 0 } }); }
     return Response.json({ data: { jobs: [], waitSeconds: 0 } });
   }
   if (url.pathname.endsWith("/complete")) { if (url.pathname.includes("00000000-0000-0000-0000-000000000002")) goodComplete = true; return Response.json({ data: {} }); }
   if (url.pathname.endsWith("/fail")) { if (url.pathname.includes("00000000-0000-0000-0000-000000000003")) badFailed = true; return Response.json({ data: {} }); }
+  if (url.pathname.endsWith("/e2e/allow-update")) { goodReady = true; return Response.json({ data: {} }); }
   if (url.pathname.endsWith("/e2e/allow-tampered")) { badReady = true; return Response.json({ data: {} }); }
   const goodName = `mnscloud-agent-${goodVersion}-windows-x64.msi`; const badName = `mnscloud-agent-${badVersion}-windows-x64.msi`;
   if (url.pathname.endsWith(`/${goodName}`)) return new Response(goodBytes); if (url.pathname.endsWith(`/${badName}`)) return new Response(badBytes);
@@ -161,6 +162,7 @@ try {
   Wait-Until { (Test-Path $LogPath) -and ((Get-Content $LogPath -Raw) -match '/agent/heartbeat') } 90
   $expectedVersion = (Get-Content (Join-Path $PSScriptRoot '..\VERSION') -Raw).Trim()
   Wait-Until { (Test-Path 'C:\ProgramData\MNSCloud\Agent\health.json') -and ((Get-Content 'C:\ProgramData\MNSCloud\Agent\health.json' -Raw | ConvertFrom-Json).version -eq $expectedVersion) } 120
+  Invoke-WebRequest -Method Post -Uri "$ApiBase/e2e/allow-update" | Out-Null
   Wait-Until { (Get-Content $LogPath -Raw) -match '00000000-0000-0000-0000-000000000002/complete' } 180
   $requests = Get-Content $LogPath -Raw | ConvertFrom-Json; $complete = @($requests | Where-Object path -like '*/00000000-0000-0000-0000-000000000002/complete')
   Assert-True ($complete.Count -ge 1) 'Signed self-update was not completed by the mock API.'
@@ -177,6 +179,8 @@ try {
     return $state.pending -eq $false -and $state.failed -eq $false -and
       $build.version -eq $baseVersion -and $version -eq $baseVersion -and
       $health.version -eq $baseVersion -and
+      (Test-Path 'C:\ProgramData\MNSCloud\Agent\agent.conf') -and
+      (Test-Path 'C:\ProgramData\MNSCloud\Agent\agent.token') -and
       (Get-Service MNSCloudAgent).Status -eq 'Running' -and
       (Get-Service MNSCloudAgentHelper).Status -eq 'Running'
   } 240
