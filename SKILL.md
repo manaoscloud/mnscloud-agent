@@ -14,7 +14,7 @@ Use this contract when changing the `agent/` module.
 - Windows installer: `scripts/install-agent-windows.ps1`
 - Windows update command: `scripts/update-agent-windows.ps1`
 - Windows uninstall command: `scripts/uninstall-agent-windows.ps1`
-- Generated Windows service wrapper: `MNSCloudAgent` (PowerShell-backed, not native)
+- Generated Windows services: `MNSCloudAgent` and `MNSCloudAgentHelper` (native MSI package)
 - Documentation: `agent.md`
 - API runtime: `mnscloud-api/routes/agentRoute.ts`, `mnscloud-api/controllers/agentController.ts`,
   `mnscloud-api/services/agentRuntimeService.ts`
@@ -30,8 +30,8 @@ version override remains an operator decision and must respect the other service
 `bash scripts/test-deno-selection.sh` when changing this lifecycle behavior.
 
 - Linux: Debian 12/13, Ubuntu 22.04/24.04 LTS, RHEL 9/10, Rocky Linux 9/10, AlmaLinux 9/10.
-- Windows support is a preview: install, update, and uninstall scripts exist, but the service
-  wrapper is not a native Windows service and there is no signed package. Support for Windows Server
+- Windows support is a preview until a signed MSI release is verified on real hosts. The service is
+  native and packaged by WiX. Support for Windows Server
   2019/2022/2025 and Windows 10/11 is planned, not yet verified on real hosts.
 - Other systems are experimental and must be documented as best-effort only.
 

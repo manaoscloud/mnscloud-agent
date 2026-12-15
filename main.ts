@@ -174,6 +174,8 @@ import {
   udpTransport,
 } from "./network-device.ts";
 import { runWindowsPrivileged } from "./windows-privileged.ts";
+import { enrollWindowsAgent } from "./windows-enroll.ts";
+import { downloadWindowsUpdate } from "./windows-update.ts";
 import {
   byteBudget,
   captureCommand,
@@ -964,9 +966,15 @@ async function loadConfig(): Promise<AgentConfig> {
 }
 
 async function loadBuildMetadata(cwd = Deno.cwd()) {
-  const buildJson = await optionalRead(
-    `${cwd}${IS_WINDOWS ? "\\" : "/"}build.json`,
-  );
+  const executableDir = (() => {
+    const executable = Deno.execPath();
+    const separator = IS_WINDOWS ? "\\" : "/";
+    const index = executable.lastIndexOf(separator);
+    return index >= 0 ? executable.slice(0, index) : cwd;
+  })();
+  const metadataDir = IS_WINDOWS ? executableDir : cwd;
+  const buildJson = await optionalRead(`${metadataDir}${IS_WINDOWS ? "\\" : "/"}build.json`) ??
+    await optionalRead(`${cwd}${IS_WINDOWS ? "\\" : "/"}build.json`);
   let build: Record<string, unknown> = {};
   if (buildJson) {
     try {
@@ -978,9 +986,8 @@ async function loadBuildMetadata(cwd = Deno.cwd()) {
       build = {};
     }
   }
-  const versionFile = await optionalRead(
-    `${cwd}${IS_WINDOWS ? "\\" : "/"}VERSION`,
-  );
+  const versionFile = await optionalRead(`${metadataDir}${IS_WINDOWS ? "\\" : "/"}VERSION`) ??
+    await optionalRead(`${cwd}${IS_WINDOWS ? "\\" : "/"}VERSION`);
   const version = typeof build["version"] === "string" && build["version"].trim()
     ? build["version"].trim()
     : versionFile?.trim() || "0.0.0";
@@ -1985,6 +1992,12 @@ async function performHeartbeat(
     });
   } finally {
     pabxPresenceTracker.acknowledge(pabxPresence, heartbeat?.data?.pabxPresence);
+  }
+  if (IS_WINDOWS) {
+    await Deno.writeTextFile(
+      `${PROGRAM_DATA}\\MNSCloud\\Agent\\health.json`,
+      JSON.stringify({ version: config.version, ok: true, at: new Date().toISOString() }),
+    ).catch(() => undefined);
   }
   // Only an accepted heartbeat changes the switch; the upload runs detached from this call.
   void securityInventory.acknowledge(
@@ -5095,6 +5108,20 @@ async function scheduleWindowsAgentUpdate(
   config: AgentConfig,
   targetRef: string,
 ) {
+  try {
+    const updatesDir = `${PROGRAM_DATA}\\MNSCloud\\Agent\\updates`;
+    await downloadWindowsUpdate(targetRef, updatesDir, {
+      privileged: (id: string, params: Record<string, unknown>, timeout: number) =>
+        runWindowsPrivileged(id as never, params as never, timeout),
+    });
+    return { code: 0, stdout: "Windows MSI update handed to helper.", stderr: "" };
+  } catch (error) {
+    if (String(error).includes("Unknown Windows privileged script")) {
+      // Legacy script installs do not have the native helper yet.
+    } else {
+      throw error;
+    }
+  }
   const command = [
     "Start-Sleep -Seconds 2",
     `Set-Location ${powerShellQuote(config.updateRepoDir)}`,
@@ -8964,6 +8991,16 @@ async function pollJobs(
 }
 
 async function main() {
+  if (IS_WINDOWS) {
+    await enrollWindowsAgent({
+      installJsonPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\install.json`,
+      configPath: CONFIG_PATH,
+      uuidPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.uuid`,
+      tokenPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.token`,
+      defaultApiBase: "https://dev1.publichost.cloud",
+      existingConfig: await optionalRead(CONFIG_PATH) ?? "",
+    });
+  }
   const config = await loadConfig();
   await applyRuntimeCapabilities(config);
   await ensureNginxEdgeRenderRevision(config).catch((error) =>
