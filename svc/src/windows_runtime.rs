@@ -30,8 +30,9 @@ use windows::Win32::Security::Authorization::{
     SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, SetKernelObjectSecurity, TokenUser, DACL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY,
+    GetTokenInformation, LookupAccountNameW, SetKernelObjectSecurity, TokenUser,
+    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    SID_NAME_USE, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, DeleteFileW, GetFileInformationByHandle,
@@ -596,7 +597,7 @@ fn helper_loop(stopped: &Mutex<bool>) {
 
 fn create_pipe() -> windows::core::Result<HANDLE> {
     let name = wide(PIPE);
-    let service_sid = virtual_service_sid(AGENT_SERVICE);
+    let service_sid = agent_service_sid().ok_or_else(windows::core::Error::from_win32)?;
     let sddl = wide(&format!(
         "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{service_sid})"
     ));
@@ -635,6 +636,56 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
     } else {
         Ok(result)
     }
+}
+
+fn agent_service_sid() -> Option<String> {
+    let account = wide(&format!("NT SERVICE\\{AGENT_SERVICE}"));
+    let mut sid_size = 0_u32;
+    let mut domain_size = 0_u32;
+    let mut sid_type = SID_NAME_USE(0);
+    unsafe {
+        let _ = LookupAccountNameW(
+            PCWSTR::null(),
+            PCWSTR(account.as_ptr()),
+            None,
+            &mut sid_size,
+            PWSTR::null(),
+            &mut domain_size,
+            &mut sid_type,
+        );
+    }
+    if sid_size == 0 {
+        return None;
+    }
+    let mut sid = vec![0_u8; sid_size as usize];
+    let mut domain = vec![0_u16; domain_size.max(1) as usize];
+    let sid_ptr = windows::Win32::Security::PSID(sid.as_mut_ptr().cast());
+    if unsafe {
+        LookupAccountNameW(
+            PCWSTR::null(),
+            PCWSTR(account.as_ptr()),
+            Some(sid_ptr),
+            &mut sid_size,
+            PWSTR(domain.as_mut_ptr()),
+            &mut domain_size,
+            &mut sid_type,
+        )
+    }
+    .is_err()
+    {
+        return None;
+    }
+    let mut text = PWSTR::null();
+    if unsafe { ConvertSidToStringSidW(sid_ptr, &mut text) }.is_err() || text.is_null() {
+        return None;
+    }
+    let value = unsafe { text.to_string() }.ok();
+    unsafe {
+        let _ = windows::Win32::Foundation::LocalFree(
+            windows::Win32::Foundation::HLOCAL(text.0.cast()),
+        );
+    }
+    value
 }
 
 fn handle_client(handle: HANDLE) {
@@ -740,7 +791,9 @@ fn verify_client(handle: HANDLE) -> bool {
                 unsafe { ConvertSidToStringSidW(user.User.Sid, &mut string_sid).is_ok() };
             let result = if converted {
                 let sid = unsafe { string_sid.to_string() }.unwrap_or_default();
-                authorized_token_sid(&sid, &virtual_service_sid(AGENT_SERVICE))
+                let service_sid =
+                    agent_service_sid().unwrap_or_else(|| virtual_service_sid(AGENT_SERVICE));
+                authorized_token_sid(&sid, &service_sid)
             } else {
                 false
             };

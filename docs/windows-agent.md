@@ -51,7 +51,11 @@ a warning when the release certificate is not configured.
 
 Troubleshooting: check both service states, the `MNSCloudAgent` Event Viewer source, `health.json`,
 and `agent.log`; confirm outbound HTTPS, the machine trust chain, and that the configured signer is
-allowed by policy. Windows remains preview until a signed release is verified on real hosts.
+allowed by policy. The Agent opens the Win32 helper pipe directly (a filesystem stat is not a valid
+pipe readiness check), and reports the underlying OS error if that open is denied or unavailable.
+The helper resolves the `NT SERVICE\MNSCloudAgent` SID at runtime for its pipe ACL and still checks
+the connecting process path and token SID. Windows remains preview until a signed release is
+verified on real hosts.
 
 `APIBASE` is required: an install without it fails closed and never falls back to a built-in control
 plane. An update that fails its health check is rolled back only to a staged, hash- and

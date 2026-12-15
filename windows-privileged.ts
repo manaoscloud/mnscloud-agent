@@ -116,15 +116,20 @@ async function openPipe(): Promise<Pipe | null> {
   if (testPipe) return await testPipe(PIPE_PATH);
   if (Deno.build.os !== "windows") return null;
   try {
-    await Deno.stat(PIPE_PATH);
     const conn = await Deno.open(PIPE_PATH, { read: true, write: true });
     return {
       readable: conn.readable,
       writable: conn.writable,
       close: () => conn.close(),
     };
-  } catch {
-    return null;
+  } catch (error) {
+    const details = error instanceof Error ? error.message : String(error);
+    const code = typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code ?? "")
+      : "";
+    throw new Error(
+      `Windows helper pipe unavailable: ${code ? `os error ${code} ` : ""}${details}`,
+    );
   }
 }
 
