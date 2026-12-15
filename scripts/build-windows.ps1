@@ -45,6 +45,7 @@ try {
       --allow-run="powershell.exe,msiexec.exe" `
       --include windows/ps --output $agentExe main.ts
   }
+  if ($env:SIGNER_SUBJECT) { $env:MNSCLOUD_SIGNER_SUBJECT = $env:SIGNER_SUBJECT }
   Invoke-Native "cargo build" { cargo build --manifest-path svc\Cargo.toml --release --target x86_64-pc-windows-msvc }
   Copy-Item svc\target\x86_64-pc-windows-msvc\release\mnscloud-agent-svc.exe $svcExe -Force
   # Binaries are signed before packaging so the MSI carries signed executables.

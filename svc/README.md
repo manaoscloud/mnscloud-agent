@@ -37,12 +37,14 @@ wrapper before encoding the source, preserving the manifest hash and the existin
 ## Updates and rollback
 
 `agent.update.apply` is handled in Rust. It accepts `msiPath`, `sha256`, and a strict semantic
-version, requires the MSI to be inside `C:\ProgramData\MNSCloud\Agent\updates`, verifies the digest,
-copies the candidate into `updates\staged`, writes a pending `update.json` with unix-second
-`startedAt`, and launches detached `msiexec` only on the staged copy. A monitor can commit after a
-matching healthy report or install the previous MSI after the ten-minute deadline. Authenticode
-verification is a required Windows-layer check before installation; disabling it is explicitly a
-development configuration. The transition logic is pure and unit-tested.
+version, requires the MSI to be inside `C:\ProgramData\MNSCloud\Agent\updates`, opens it without
+following reparse points, checks its final handle path, link count, and digest, then copies from
+that handle into `C:\Program Files\MNSCloud\Agent\staged` with a protected ACL. The helper reads
+signature policy only from the admin/SYSTEM-only HKLM Policy key, requiring the configured signer
+subject (or the compiled default) when signatures are enabled. It writes a pending `update.json`
+atomically, launches detached `msiexec` only on the staged copy, and monitors health every 15
+seconds, committing a matching healthy version or installing `previous.msi` after ten minutes. The
+transition and signature decisions are pure and unit-tested.
 
 The service writes operational events to the `MNSCloudAgent` Windows Event Log source and rotates
 `C:\ProgramData\MNSCloud\Agent\logs\svc.log` at five 5 MiB files. No tenant authorization, secrets,

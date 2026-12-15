@@ -42,6 +42,14 @@ try {
   Assert-True (Test-Path $token) 'Agent token was not created.'
   $acl = Get-Acl $token
   Assert-True (-not ($acl.Access | Where-Object { $_.IdentityReference -match 'BUILTIN\\Users' })) 'Agent token is readable by Users.'
+  $policy = 'HKLM:\SOFTWARE\MNSCloud\Agent\Policy'
+  Assert-True (Test-Path $policy) 'Signature policy registry key is missing.'
+  $policyAcl = Get-Acl $policy
+  Assert-True (-not ($policyAcl.Access | Where-Object { $_.IdentityReference -match 'MNSCloudAgent' })) 'Service account can write signature policy.'
+  $staged = 'C:\Program Files\MNSCloud\Agent\staged'
+  Assert-True (Test-Path $staged) 'Protected staged directory is missing.'
+  $stagedAcl = Get-Acl $staged
+  Assert-True (-not ($stagedAcl.Access | Where-Object { $_.IdentityReference -match 'MNSCloudAgent' })) 'Service account can write staged updates.'
   # The helper only accepts the installed service identity and the installed agent image. Verify
   # the pipe exists; the service-side identity/path rejection is covered by the native tests.
   Wait-Until { Test-Path '\\.\pipe\mnscloud-agent-helper' } 30

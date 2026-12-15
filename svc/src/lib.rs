@@ -285,8 +285,11 @@ pub fn accepts_signature(
     require_signature: bool,
     signer_subject: Option<&str>,
 ) -> bool {
-    !require_signature
-        || (result.status == "Valid" && signer_subject.is_none_or(|s| result.subject == s))
+    if !require_signature {
+        return true;
+    }
+    result.status == "Valid"
+        && signer_subject.is_some_and(|subject| result.subject == subject)
 }
 
 #[cfg(windows)]
@@ -425,7 +428,16 @@ mod tests {
         };
         assert!(accepts_signature(&valid, true, Some("CN=MNSCloud")));
         assert!(!accepts_signature(&valid, true, Some("CN=Other")));
-        assert!(accepts_signature(&valid, false, Some("CN=Other")));
+        assert!(!accepts_signature(&valid, true, None));
+        assert!(!accepts_signature(
+            &AuthenticodeResult {
+                status: "NotSigned".into(),
+                ..valid.clone()
+            },
+            true,
+            Some("CN=MNSCloud")
+        ));
+        assert!(accepts_signature(&valid, false, None));
     }
 
     #[test]

@@ -56,6 +56,8 @@ jobs:
           'SIGN_PFX_PASSWORD=ci-only-password' >> $env:GITHUB_ENV
       - name: Build signed MSI
         shell: pwsh
+        env:
+          SIGNER_SUBJECT: CN=MNSCloud CI Windows Agent
         run: ./scripts/build-windows.ps1
       - name: Verify package signatures and checksums
         shell: pwsh

@@ -5125,7 +5125,7 @@ async function scheduleWindowsAgentUpdate(
   const command = [
     "Start-Sleep -Seconds 2",
     `Set-Location ${powerShellQuote(config.updateRepoDir)}`,
-    `.\\scripts\\update-agent-windows.ps1 -Ref ${powerShellQuote(targetRef)}`,
+    `.\\scripts\\update-agent-windows.ps1 -Version ${powerShellQuote(targetRef)}`,
   ].join("; ");
   const script = [
     "Start-Process",

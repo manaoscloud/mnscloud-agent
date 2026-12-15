@@ -8,13 +8,15 @@ use crate::{
 };
 use std::ffi::{c_void, OsStr};
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::windows::io::FromRawHandle;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use sha2::Digest;
 use windows::core::PCWSTR;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
@@ -27,9 +29,11 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, MoveFileExW, ReadFile, WriteFile, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_WRITE, FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING,
-    PIPE_ACCESS_DUPLEX,
+    CreateDirectoryW, CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, MoveFileExW, ReadFile,
+    WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, GETFINALPATHNAMEBYHANDLE_FLAGS,
+    MOVEFILE_REPLACE_EXISTING, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
@@ -60,6 +64,7 @@ const CONFIG: &str = r"C:\ProgramData\MNSCloud\Agent\agent.conf";
 const PIPE: &str = r"\\.\pipe\mnscloud-agent-helper";
 const UPDATE_ROOT: &str = r"C:\ProgramData\MNSCloud\Agent\updates";
 const INSTALL_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Install";
+const POLICY_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Policy";
 const INSTALL_JSON: &str = r"C:\ProgramData\MNSCloud\Agent\install.json";
 const INSTALL_JSON_TMP: &str = r"C:\ProgramData\MNSCloud\Agent\install.json.tmp";
 
@@ -115,6 +120,8 @@ fn service_main(helper: bool) {
     );
     if helper {
         materialize_install_json();
+        let monitor_stop = Arc::clone(&stopped);
+        thread::spawn(move || update_monitor(&monitor_stop));
         helper_loop(&stopped);
     } else {
         agent_loop(&stopped);
@@ -140,7 +147,7 @@ fn materialize_install_json() {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
             PCWSTR(key_name.as_ptr()),
-            0,
+            GETFINALPATHNAMEBYHANDLE_FLAGS(0),
             KEY_READ | KEY_SET_VALUE,
             &mut key,
         )
@@ -253,7 +260,7 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
             Some(&mut size),
         )
     };
-    if result != ERROR_SUCCESS || !size.is_multiple_of(2) {
+    if result != ERROR_SUCCESS || size % 2 != 0 {
         return Err(());
     }
     bytes.truncate(size as usize);
@@ -263,6 +270,31 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
         .take_while(|value| *value != 0)
         .collect::<Vec<_>>();
     String::from_utf16(&values).map(Some).map_err(|_| ())
+}
+
+fn signature_policy() -> (bool, Option<String>) {
+    let key_name = wide(POLICY_KEY);
+    let mut key = HKEY::default();
+    let result = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(key_name.as_ptr()), 0, KEY_READ, &mut key) };
+    if result != ERROR_SUCCESS {
+        return (true, option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned));
+    }
+    let require = read_registry_string(key, "RequireSignature")
+        .ok()
+        .flatten()
+        .map(|value| !matches!(value.trim(), "0" | "false" | "no"))
+        .unwrap_or(true);
+    let registry_subject = read_registry_string(key, "SignerSubject")
+        .ok()
+        .flatten()
+        .filter(|value| !value.trim().is_empty());
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    (
+        require,
+        registry_subject.or_else(|| option_env!("MNSCLOUD_SIGNER_SUBJECT").map(str::to_owned)),
+    )
 }
 
 fn write_install_json(values: &InstallValues) -> bool {
@@ -773,32 +805,25 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     if !valid_sha256(hash) || !valid_version(version) {
         return fail("invalid hash or version");
     }
-    let candidate = PathBuf::from(path);
-    let root = Path::new(UPDATE_ROOT);
-    if !candidate.starts_with(root)
-        || candidate.file_name().is_none()
-        || !matches!(
-            crate::sha256_file(&candidate).map(|actual| actual.eq_ignore_ascii_case(hash)),
-            Ok(true)
-        )
-    {
-        return fail("invalid MSI path or hash");
+    let candidate = match open_update_candidate(Path::new(path)) {
+        Ok(file) => file,
+        Err(message) => return fail(message),
+    };
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\MNSCloud\Agent"));
+    let staged = install_dir.join("staged");
+    if !ensure_staged_dir(&staged) {
+        return fail("cannot create protected staging directory");
     }
-    let staged = root.join("staged");
-    let _ = fs::create_dir_all(&staged);
     let previous = staged.join("previous.msi");
-    if staged.join("current.msi").exists()
-        && fs::copy(staged.join("current.msi"), &previous).is_err()
-    {
+    let current = staged.join("current.msi");
+    if current.exists() && fs::rename(&current, &previous).is_err() {
         return fail("cannot preserve previous MSI");
     }
     let destination = staged.join("current.msi");
-    if fs::copy(&candidate, &destination).is_err()
-        || !matches!(
-            crate::sha256_file(&destination).map(|actual| actual.eq_ignore_ascii_case(hash)),
-            Ok(true)
-        )
-    {
+    if !copy_candidate(candidate, &destination, hash) {
         return fail("cannot stage MSI");
     }
     let state = crate::UpdateState {
@@ -807,21 +832,11 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         started_at: now_seconds().to_string(),
         rollback: false,
     };
-    if fs::write(
-        root.join("update.json"),
-        serde_json::to_vec(&state).unwrap_or_default(),
-    )
-    .is_err()
-    {
+    if !write_update_state(&staged, &state) {
         return fail("cannot write update state");
     }
-    let config = parse_config(&fs::read_to_string(CONFIG).unwrap_or_default());
-    if !config.require_signature && !config.require_signature_explicit {
-        return fail("signature bypass must be explicit");
-    }
-    if config.require_signature
-        && !verify_authenticode(&destination, config.signer_subject.as_deref())
-    {
+    let (require_signature, signer_subject) = signature_policy();
+    if !verify_authenticode(&destination, require_signature, signer_subject.as_deref()) {
         return fail("MSI signature verification failed");
     }
     let launched = Command::new("msiexec.exe")
@@ -845,6 +860,180 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         } else {
             "cannot launch msiexec".into()
         },
+    }
+}
+
+fn ensure_staged_dir(path: &Path) -> bool {
+    if path.is_dir() {
+        return true;
+    }
+    let descriptor_text = wide("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR(std::ptr::null_mut());
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(descriptor_text.as_ptr()),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    let attributes = windows::Win32::Security::SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: false.into(),
+    };
+    let name = wide(&path.to_string_lossy());
+    let created = unsafe { CreateDirectoryW(PCWSTR(name.as_ptr()), Some(&attributes)).is_ok() };
+    unsafe {
+        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
+    }
+    created || path.is_dir()
+}
+
+fn open_update_candidate(path: &Path) -> Result<std::fs::File, &'static str> {
+    let path_text = wide(&path.to_string_lossy());
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(path_text.as_ptr()),
+            FILE_GENERIC_READ.0,
+            FILE_SHARE_READ,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }
+    .map_err(|_| "cannot open MSI")?;
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    let valid = unsafe { GetFileInformationByHandle(handle, &mut information).is_ok() }
+        && information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+        && information.nNumberOfLinks == 1;
+    if !valid || !handle_path_is_in_updates(handle) {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return Err("MSI path is a reparse point or outside updates");
+    }
+    Ok(unsafe { std::fs::File::from_raw_handle(handle.0 as *mut c_void) })
+}
+
+fn handle_path_is_in_updates(handle: HANDLE) -> bool {
+    let mut buffer = vec![0_u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            handle,
+            PWSTR(buffer.as_mut_ptr()),
+            buffer.len() as u32,
+            0,
+        )
+    };
+    if length == 0 || length as usize >= buffer.len() {
+        return false;
+    }
+    let actual = String::from_utf16_lossy(&buffer[..length as usize]);
+    let root = fs::canonicalize(UPDATE_ROOT)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| UPDATE_ROOT.into());
+    let actual = crate::canonical_windows_path(actual.trim_start_matches("\\\\?\\"));
+    let root = crate::canonical_windows_path(root.trim_start_matches("\\\\?\\"));
+    actual == root || actual.starts_with(&(root + "\\"))
+}
+
+fn copy_candidate(mut source: std::fs::File, destination: &Path, expected_hash: &str) -> bool {
+    let Ok(mut output) = OpenOptions::new().write(true).create_new(true).open(destination) else {
+        return false;
+    };
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = match source.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => return false,
+        };
+        if output.write_all(&buffer[..read]).is_err() {
+            return false;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    output.flush().is_ok() && format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected_hash)
+}
+
+fn write_update_state(staged: &Path, state: &crate::UpdateState) -> bool {
+    let temporary = staged.join("update.json.tmp");
+    if fs::write(&temporary, serde_json::to_vec(state).unwrap_or_default()).is_err() {
+        return false;
+    }
+    let source = wide(&temporary.to_string_lossy());
+    let destination = wide(&staged.join("update.json").to_string_lossy());
+    unsafe {
+        MoveFileExW(
+            PCWSTR(source.as_ptr()),
+            PCWSTR(destination.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING,
+        )
+        .is_ok()
+    }
+}
+
+fn update_monitor(stopped: &Mutex<bool>) {
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\MNSCloud\Agent"));
+    let staged = install_dir.join("staged");
+    let state_path = staged.join("update.json");
+    let health_path = Path::new(r"C:\ProgramData\MNSCloud\Agent\health.json");
+    while !*stopped.lock().expect("stop mutex") {
+        if let Ok(state_text) = fs::read_to_string(&state_path) {
+            if let Ok(state) = serde_json::from_str::<crate::UpdateState>(&state_text) {
+                let health = fs::read_to_string(health_path)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+                let health_ok = health.as_ref().and_then(|value| value["ok"].as_bool()).unwrap_or(false);
+                let health_version = health
+                    .as_ref()
+                    .and_then(|value| value["version"].as_str());
+                let elapsed = crate::elapsed_since(&state.started_at, now_seconds())
+                    .unwrap_or_else(|| Duration::from_secs(0));
+                match crate::update_action(&state, health_version, health_ok, elapsed) {
+                    crate::UpdateAction::Commit => {
+                        let mut committed = state;
+                        committed.pending = false;
+                        let _ = write_update_state(&staged, &committed);
+                    }
+                    crate::UpdateAction::Rollback => {
+                        let previous = staged.join("previous.msi");
+                        if previous.is_file() {
+                            let launched = Command::new("msiexec.exe")
+                                .args([
+                                    "/i",
+                                    previous.to_string_lossy().as_ref(),
+                                    "/qn",
+                                    "/norestart",
+                                    "REINSTALL=ALL",
+                                    "REINSTALLMODE=vomus",
+                                ])
+                                .spawn()
+                                .is_ok();
+                            if launched {
+                                let mut rolled_back = state;
+                                rolled_back.pending = false;
+                                rolled_back.rollback = true;
+                                let _ = write_update_state(&staged, &rolled_back);
+                                log_install_error("update rolled back after health timeout");
+                            }
+                        }
+                    }
+                    crate::UpdateAction::Wait => {}
+                }
+            }
+        }
+        thread::sleep(Duration::from_secs(15));
     }
 }
 
@@ -918,7 +1107,7 @@ fn rotate_log(path: &Path, limit: u64, count: usize) {
     }
 }
 
-fn verify_authenticode(path: &Path, signer_subject: Option<&str>) -> bool {
+fn verify_authenticode(path: &Path, require_signature: bool, signer_subject: Option<&str>) -> bool {
     let script = r#"$s=Get-AuthenticodeSignature -LiteralPath $env:MNSCLOUD_STAGED_MSI; [ordered]@{status=[string]$s.Status;subject=[string]$s.SignerCertificate.Subject;thumbprint=[string]$s.SignerCertificate.Thumbprint}|ConvertTo-Json -Compress"#;
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
@@ -928,5 +1117,5 @@ fn verify_authenticode(path: &Path, signer_subject: Option<&str>) -> bool {
     let Ok(result) = serde_json::from_slice::<AuthenticodeResult>(&output.stdout) else {
         return false;
     };
-    accepts_signature(&result, true, signer_subject)
+    accepts_signature(&result, require_signature, signer_subject)
 }

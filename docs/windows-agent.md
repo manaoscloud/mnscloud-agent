@@ -11,13 +11,21 @@ controlled egress and TLS inspection; install the inspection CA in the machine t
 verify the EDR permits the signed MNSCloud binaries.
 
 The MSI creates state, `updates`, and `logs` with ACLs for SYSTEM, Administrators, and the Agent
-service account. It also grants the service account Performance Monitor Users and Event Log Readers.
-Operational service events use the `MNSCloudAgent` Event Log source; helper diagnostics are in
+service account. The installation directory's `staged` directory is SYSTEM/Administrators-only; the
+Agent service cannot write staged MSI files or rollback state. The MSI also creates
+`HKLM\SOFTWARE\MNSCloud\Agent\Policy`, writable only by SYSTEM and Administrators, from the
+`REQUIRESIGNATURE` (default `1`) and `SIGNERSUBJECT` public properties. It also grants the service
+account Performance Monitor Users and Event Log Readers. Operational service events use the
+`MNSCloudAgent` Event Log source; helper diagnostics are in
 `C:\ProgramData\MNSCloud\Agent\logs\agent.log`.
 
 Updates download the tagged MSI and `SHA256SUMS`, verify SHA-256, then pass the candidate to the
-native helper. Keep the previous MSI for rollback, or reinstall the earlier signed tag. Uninstall
-with `scripts\uninstall-agent-windows.ps1`; `-KeepState` retains identity state.
+native helper. The helper validates the candidate through a non-reparse file handle, requires a
+matching Authenticode signer subject when policy is enabled, and stages it under the protected
+installation directory. It monitors `health.json` after the update; a matching successful heartbeat
+commits, while a ten-minute timeout reinstalls `previous.msi` once. Keep the previous MSI for
+rollback, or reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`;
+`-KeepState` retains identity state.
 
 Troubleshooting: check both service states, the `MNSCloudAgent` Event Viewer source, `health.json`,
 and `agent.log`; confirm outbound HTTPS, the machine trust chain, and that the configured signer is
