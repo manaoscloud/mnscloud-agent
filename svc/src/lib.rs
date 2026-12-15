@@ -69,11 +69,12 @@ pub struct InstallValues {
 
 pub fn install_json(values: &InstallValues) -> String {
     let mut object = serde_json::Map::new();
-    let insert = |object: &mut serde_json::Map<String, Value>, key: &str, value: &Option<String>| {
-        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
-            object.insert(key.into(), Value::String(value.into()));
-        }
-    };
+    let insert =
+        |object: &mut serde_json::Map<String, Value>, key: &str, value: &Option<String>| {
+            if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+                object.insert(key.into(), Value::String(value.into()));
+            }
+        };
     insert(&mut object, "apiBase", &values.api_base);
     insert(&mut object, "enrollmentToken", &values.enrollment_token);
     insert(&mut object, "installLabel", &values.install_label);

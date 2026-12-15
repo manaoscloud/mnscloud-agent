@@ -40,8 +40,7 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
-    REG_VALUE_TYPE,
-    KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
+    KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
@@ -214,9 +213,7 @@ fn materialize_install_json() {
         log_install_error("install configuration write failed");
         return;
     }
-    let delete_result = unsafe {
-        RegDeleteValueW(key, PCWSTR(wide("EnrollmentToken").as_ptr()))
-    };
+    let delete_result = unsafe { RegDeleteValueW(key, PCWSTR(wide("EnrollmentToken").as_ptr())) };
     unsafe {
         let _ = RegCloseKey(key);
     }
@@ -329,9 +326,8 @@ fn write_install_json(values: &InstallValues) -> bool {
         }
     };
     unsafe {
-        let _ = windows::Win32::Foundation::LocalFree(
-            windows::Win32::Foundation::HLOCAL(descriptor.0),
-        );
+        let _ =
+            windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
     }
     result
 }
