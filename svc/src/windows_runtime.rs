@@ -260,7 +260,7 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
     let sddl = wide(&format!(
         "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{service_sid})"
     ));
-    let mut descriptor: windows::Win32::Security::PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR(std::ptr::null_mut());
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             PCWSTR(sddl.as_ptr()),
@@ -271,7 +271,7 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
     }
     let attributes = windows::Win32::Security::SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
+        lpSecurityDescriptor: descriptor.0,
         bInheritHandle: false.into(),
     };
     let result = unsafe {
@@ -288,7 +288,7 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
     };
     unsafe {
         let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
-            descriptor,
+            descriptor.0,
         ));
     }
     if result == INVALID_HANDLE_VALUE {
@@ -409,7 +409,7 @@ fn verify_client(handle: HANDLE) -> bool {
             if converted {
                 unsafe {
                     let _ = windows::Win32::Foundation::LocalFree(
-                        windows::Win32::Foundation::HLOCAL(string_sid.0),
+                        windows::Win32::Foundation::HLOCAL(string_sid.0.cast()),
                     );
                 }
             }
