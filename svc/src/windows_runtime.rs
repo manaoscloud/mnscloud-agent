@@ -893,6 +893,7 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         rollback: false,
         rollback_attempts: 0,
         previous_sha256,
+        failed: false,
     };
     if !write_update_state(&staged, &state) {
         return fail("cannot write update state");
@@ -1258,6 +1259,18 @@ fn update_monitor(stopped: &Mutex<bool>) {
                     }
                     crate::UpdateAction::Rollback => {
                         let previous = staged.join("previous.msi");
+                        if state.previous_sha256.is_none()
+                            || !previous.is_file()
+                            || state.rollback_attempts >= 3
+                        {
+                            let mut failed = state;
+                            failed.pending = false;
+                            failed.failed = true;
+                            let _ = write_update_state(&staged, &failed);
+                            log_install_error(
+                                "update failed its health check and no verified rollback is possible; manual reinstall required",
+                            );
+                        } else {
                         let (require_signature, signer_subject) = signature_policy();
                         let verified = state.previous_sha256.as_deref().is_some_and(|expected| {
                             hash_staged_file(&previous)
@@ -1268,7 +1281,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     signer_subject.as_deref(),
                                 )
                         });
-                        if previous.is_file() && state.rollback_attempts < 3 && verified {
+                        if verified {
                             let result = Command::new("msiexec.exe")
                                 .args([
                                     "/i",
@@ -1295,11 +1308,12 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     retry.rollback_attempts
                                 ));
                             }
-                        } else if state.rollback_attempts < 3 {
+                        } else {
                             let mut retry = state;
                             retry.rollback_attempts = retry.rollback_attempts.saturating_add(1);
                             let _ = write_update_state(&staged, &retry);
                             log_install_error("rollback package failed verification");
+                        }
                         }
                     }
                     crate::UpdateAction::Wait => {}

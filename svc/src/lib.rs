@@ -193,6 +193,8 @@ pub struct UpdateState {
     pub rollback_attempts: u8,
     #[serde(default, rename = "previousSha256")]
     pub previous_sha256: Option<String>,
+    #[serde(default)]
+    pub failed: bool,
 }
 
 pub fn staged_dacl_needs_fix(sddl: &str) -> bool {
@@ -414,6 +416,7 @@ mod tests {
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: None,
+            failed: false,
         };
         assert_eq!(
             update_action(&state, Some("1"), true, Duration::ZERO),

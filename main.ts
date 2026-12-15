@@ -8951,7 +8951,6 @@ async function main() {
       configPath: CONFIG_PATH,
       uuidPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.uuid`,
       tokenPath: `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.token`,
-      defaultApiBase: "https://dev1.publichost.cloud",
       existingConfig: await optionalRead(CONFIG_PATH) ?? "",
     });
   }

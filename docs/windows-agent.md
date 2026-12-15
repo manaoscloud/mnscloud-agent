@@ -41,3 +41,9 @@ a warning when the release certificate is not configured.
 Troubleshooting: check both service states, the `MNSCloudAgent` Event Viewer source, `health.json`,
 and `agent.log`; confirm outbound HTTPS, the machine trust chain, and that the configured signer is
 allowed by policy. Windows remains preview until a signed release is verified on real hosts.
+
+`APIBASE` is required: an install without it fails closed and never falls back to a built-in control
+plane. An update that fails its health check is rolled back only to a staged, hash- and
+signature-verified previous MSI; when none exists (the first update after a manual install) or three
+rollback attempts fail, the update is marked `failed` in `update.json` and the server needs a manual
+reinstall.
