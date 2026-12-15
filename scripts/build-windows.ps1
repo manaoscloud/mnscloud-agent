@@ -1,12 +1,70 @@
+# Builds the Windows Agent package on a Windows host: the compiled Agent, the native service host
+# and the WiX v5 MSI, signed when SIGN_PFX_BASE64/SIGN_PFX_PASSWORD are set, plus SHA256SUMS.
 $ErrorActionPreference = "Stop"
-$Root = Split-Path -Parent $PSScriptRoot; $Dist = Join-Path $Root "dist"; $Version = (Get-Content (Join-Path $Root "VERSION") -Raw).Trim()
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION must be semantic without v." }; New-Item -ItemType Directory -Force $Dist | Out-Null; Push-Location $Root
+$Root = Split-Path -Parent $PSScriptRoot
+$Dist = Join-Path $Root "dist"
+$Version = (Get-Content (Join-Path $Root "VERSION") -Raw).Trim()
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION must be semantic without v." }
+New-Item -ItemType Directory -Force $Dist | Out-Null
+
+function Invoke-Native([string]$What, [scriptblock]$Command) {
+  & $Command
+  if ($LASTEXITCODE -ne 0) { throw "$What failed ($LASTEXITCODE)." }
+}
+
+function Find-SignTool {
+  $found = Get-Command signtool.exe -ErrorAction SilentlyContinue
+  if ($found) { return $found.Source }
+  $kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+  $candidate = Get-ChildItem $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+  if (-not $candidate) { throw "signtool.exe was not found (install the Windows SDK)." }
+  return $candidate.FullName
+}
+
+$Sign = [bool]($env:SIGN_PFX_BASE64 -and $env:SIGN_PFX_PASSWORD)
+$Pfx = Join-Path $env:TEMP "mnscloud-agent-signing.pfx"
+function Set-Signature([string]$Path) {
+  if (-not $Sign) { return }
+  $tool = Find-SignTool
+  Invoke-Native "Signing $Path" { & $tool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $Pfx /p $env:SIGN_PFX_PASSWORD $Path }
+}
+
+Push-Location $Root
 try {
-  deno compile --target x86_64-pc-windows-msvc --allow-net --allow-env --allow-read="C:\ProgramData\MNSCloud;C:\Program Files\MNSCloud\Agent;$env:TEMP" --allow-write="C:\ProgramData\MNSCloud;C:\Program Files\MNSCloud\Agent;$env:TEMP" --allow-run="powershell.exe,msiexec.exe" --allow-sys --include windows/ps --output "$Dist\mnscloud-agent.exe" main.ts; if ($LASTEXITCODE -ne 0) { throw "deno compile failed ($LASTEXITCODE)." }
-  cargo build --manifest-path svc\Cargo.toml --release --target x86_64-pc-windows-msvc; if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)." }; Copy-Item svc\target\x86_64-pc-windows-msvc\release\mnscloud-agent-svc.exe "$Dist\mnscloud-agent-svc.exe" -Force
-  dotnet tool install --global wix --version 5.0.2; if ($LASTEXITCODE -ne 0) { throw "WiX installation failed ($LASTEXITCODE)." }; wix extension add -g WixToolset.Util.wixext/5.0.2; if ($LASTEXITCODE -ne 0) { throw "WiX Util extension installation failed ($LASTEXITCODE)." }
-  wix build windows\msi\Package.wxs -ext WixToolset.Util.wixext -arch x64 -d Version=$Version -o "$Dist\mnscloud-agent-$Version-windows-x64.msi"; if ($LASTEXITCODE -ne 0) { throw "WiX build failed ($LASTEXITCODE)." }
-  @{ version=$Version; buildRef=$env:GITHUB_SHA; buildDate=(Get-Date).ToUniversalTime().ToString("o"); updateChannel="stable" } | ConvertTo-Json | Set-Content "$Dist\build.json" -Encoding UTF8; Copy-Item VERSION "$Dist\VERSION" -Force
-  if ($env:SIGN_PFX_BASE64 -and $env:SIGN_PFX_PASSWORD) { $pfx=Join-Path $env:TEMP "mnscloud-agent-signing.pfx"; [IO.File]::WriteAllBytes($pfx,[Convert]::FromBase64String($env:SIGN_PFX_BASE64)); foreach ($file in @("$Dist\mnscloud-agent.exe","$Dist\mnscloud-agent-svc.exe","$Dist\mnscloud-agent-$Version-windows-x64.msi")) { signtool sign /fd sha256 /tr http://timestamp.digicert.com /f $pfx /p $env:SIGN_PFX_PASSWORD $file; if ($LASTEXITCODE -ne 0) { throw "Signing failed ($LASTEXITCODE)." } }; Remove-Item $pfx -Force }
-  Get-ChildItem $Dist -File | Where-Object { $_.Extension -in ".exe", ".msi" } | ForEach-Object { "$(Get-FileHash $_ -Algorithm SHA256).Hash  $($_.Name)" } | Set-Content "$Dist\SHA256SUMS"
-} finally { Pop-Location }
+  if ($Sign) { [IO.File]::WriteAllBytes($Pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64)) }
+  $agentExe = Join-Path $Dist "mnscloud-agent.exe"
+  $svcExe = Join-Path $Dist "mnscloud-agent-svc.exe"
+  $msi = Join-Path $Dist "mnscloud-agent-$Version-windows-x64.msi"
+  Invoke-Native "deno compile" {
+    deno compile --target x86_64-pc-windows-msvc --allow-net --allow-env --allow-sys `
+      --allow-read="C:\ProgramData\MNSCloud;C:\Program Files\MNSCloud\Agent;$env:TEMP" `
+      --allow-write="C:\ProgramData\MNSCloud;$env:TEMP" `
+      --allow-run="powershell.exe,msiexec.exe" `
+      --include windows/ps --output $agentExe main.ts
+  }
+  Invoke-Native "cargo build" { cargo build --manifest-path svc\Cargo.toml --release --target x86_64-pc-windows-msvc }
+  Copy-Item svc\target\x86_64-pc-windows-msvc\release\mnscloud-agent-svc.exe $svcExe -Force
+  # Binaries are signed before packaging so the MSI carries signed executables.
+  Set-Signature $agentExe
+  Set-Signature $svcExe
+  if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+    Invoke-Native "WiX installation" { dotnet tool install --global wix --version 5.0.2 }
+  }
+  Invoke-Native "WiX Util extension" { wix extension add -g WixToolset.Util.wixext/5.0.2 }
+  Invoke-Native "WiX build" {
+    wix build windows\msi\Package.wxs -ext WixToolset.Util.wixext -arch x64 -d Version=$Version `
+      -o $msi
+  }
+  Set-Signature $msi
+  @{ version = $Version; buildRef = $env:GITHUB_SHA; buildDate = (Get-Date).ToUniversalTime().ToString("o"); updateChannel = "stable" } |
+    ConvertTo-Json | Set-Content (Join-Path $Dist "build.json") -Encoding UTF8
+  Copy-Item VERSION (Join-Path $Dist "VERSION") -Force
+  $sums = foreach ($file in @($agentExe, $svcExe, $msi)) {
+    "{0}  {1}" -f (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $file -Leaf)
+  }
+  Set-Content (Join-Path $Dist "SHA256SUMS") $sums -Encoding ascii
+} finally {
+  if (Test-Path $Pfx) { Remove-Item $Pfx -Force }
+  Pop-Location
+}
