@@ -55,10 +55,9 @@ allowed by policy. The Agent invokes the installed `mnscloud-agent-svc.exe helpe
 every privileged operation. Deno cannot open a Windows named pipe without the unsafe `--allow-all`
 permission, so the compiled Agent grants `--allow-run` only to that exact installed service path.
 The native client waits briefly for a busy helper pipe, forwards one framed request, and reports the
-underlying OS error if the pipe is denied or unavailable.
-The helper resolves the `NT SERVICE\MNSCloudAgent` SID at runtime for its pipe ACL and still checks
-the connecting process path and token SID. Windows remains preview until a signed release is
-verified on real hosts.
+underlying OS error if the pipe is denied or unavailable. The helper resolves the
+`NT SERVICE\MNSCloudAgent` SID at runtime for its pipe ACL and still checks the connecting process
+path and token SID. Windows remains preview until a signed release is verified on real hosts.
 
 `APIBASE` is required: an install without it fails closed and never falls back to a built-in control
 plane. An update that fails its health check is rolled back only to a staged, hash- and
