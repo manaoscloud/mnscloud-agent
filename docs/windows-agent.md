@@ -59,3 +59,19 @@ and runs `msiexec` only for a `Valid` Authenticode signature whose thumbprint is
 `-SignerThumbprint` list (`MNSCLOUD_AGENT_SIGNER_THUMBPRINT`; the App install command supplies it).
 A staged MSI becomes the rollback package only after its update committed; a failed candidate is
 discarded, and a successful rollback restores the verified previous MSI as the current package.
+
+## Provisional signing certificate
+
+Until the organization buys a publicly trusted code signing certificate, releases are signed with a
+provisional MNSCloud certificate (self-signed, RSA 3072, kept only in the repository secrets
+`SIGN_PFX_BASE64`/`SIGN_PFX_PASSWORD`; subject in the variable `WINDOWS_SIGNER_SUBJECT`). Windows
+reports its signatures as `UnknownError` (intact signature, root not in the machine store): the
+service host, the build and the bootstrap accept that status only together with the pinned signer
+thumbprint, and never accept `HashMismatch` or `NotSigned`. Nothing is added to the customer's root
+store. Consequences: Windows shows "Unknown publisher" when an administrator opens the MSI by hand
+(silent `msiexec` installs, GPO and Intune are unaffected), and some EDR products may ask for an
+allow rule.
+
+Switching to the purchased certificate: set its thumbprint in `WINDOWS_SIGNER_THUMBPRINTS_EXTRA` and
+release once (installed Agents learn the new pin while still signed by the provisional certificate),
+then replace the two secrets and `WINDOWS_SIGNER_SUBJECT` and release again.

@@ -34,9 +34,11 @@ Invoke-WebRequest "$root/$Version/mnscloud-agent-$ver-windows-x64.msi" -OutFile 
 $expected=((Get-Content $sums | Where-Object { $_ -match "mnscloud-agent-$ver-windows-x64\.msi" } | Select-Object -First 1) -split '\s+')[0]
 if ((Get-FileHash $msi -Algorithm SHA256).Hash -ne $expected.ToUpperInvariant()) { throw "MSI checksum mismatch." }
 $signature=Get-AuthenticodeSignature -LiteralPath $msi
-if($signature.Status -ne 'Valid'){ throw "MSI Authenticode signature is not valid ($($signature.Status))." }
 $pins=@($SignerThumbprint -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
 if($pins.Count -eq 0){ throw "SignerThumbprint (or MNSCLOUD_AGENT_SIGNER_THUMBPRINT) is required: copy the install command from the App." }
+# "UnknownError" = intact signature by a certificate outside the machine root store (provisional
+# MNSCloud certificate); accepted only together with the pinned thumbprint checked below.
+if($signature.Status -notin @('Valid','UnknownError')){ throw "MSI Authenticode signature is not valid ($($signature.Status))." }
 if($pins -notcontains $signature.SignerCertificate.Thumbprint.ToUpperInvariant()){ throw "Unexpected MSI signer thumbprint: $($signature.SignerCertificate.Thumbprint)" }
 if($SignerSubject -and $signature.SignerCertificate.Subject -ne $SignerSubject){ throw "Unexpected MSI signer: $($signature.SignerCertificate.Subject)" }
 $legacy=Get-CimInstance Win32_Service -Filter "Name='MNSCloudAgent'" -ErrorAction SilentlyContinue

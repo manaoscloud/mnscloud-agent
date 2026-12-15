@@ -47,8 +47,6 @@ jobs:
           $password = ConvertTo-SecureString 'ci-only-password' -AsPlainText -Force
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=MNSCloud CI Windows Agent' -CertStoreLocation Cert:\CurrentUser\My
           Export-PfxCertificate -Cert $cert -FilePath (Join-Path $env:RUNNER_TEMP 'ci-signing.pfx') -Password $password | Out-Null
-          Import-PfxCertificate -FilePath (Join-Path $env:RUNNER_TEMP 'ci-signing.pfx') -CertStoreLocation Cert:\LocalMachine\Root -Password $password | Out-Null
-          Import-PfxCertificate -FilePath (Join-Path $env:RUNNER_TEMP 'ci-signing.pfx') -CertStoreLocation Cert:\LocalMachine\TrustedPublisher -Password $password | Out-Null
           $pfxBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $env:RUNNER_TEMP 'ci-signing.pfx')))
           Write-Output "::add-mask::$pfxBase64"
           "SIGN_PFX_BASE64=$pfxBase64" >> $env:GITHUB_ENV
@@ -62,7 +60,10 @@ jobs:
         shell: pwsh
         run: |
           $msi = Get-ChildItem dist\*.msi | Select-Object -First 1
-          if ((Get-AuthenticodeSignature $msi).Status -ne 'Valid') { throw 'MSI Authenticode signature is not valid.' }
+          # The CI certificate is deliberately not trusted by the runner (like the provisional release
+          # certificate on customer servers): an intact signature reports UnknownError.
+          $status = (Get-AuthenticodeSignature $msi).Status
+          if ($status -ne 'UnknownError') { throw "Unexpected MSI signature status: $status" }
           if (-not (Test-Path dist\SHA256SUMS)) { throw 'SHA256SUMS was not produced.' }
       - name: Exercise MSI lifecycle against mock API
         shell: pwsh
