@@ -39,7 +39,6 @@ $pins=@($SignerThumbprint -split '[,; ]+' | Where-Object { $_ } | ForEach-Object
 if($pins.Count -eq 0){ throw "SignerThumbprint (or MNSCLOUD_AGENT_SIGNER_THUMBPRINT) is required: copy the install command from the App." }
 if($pins -notcontains $signature.SignerCertificate.Thumbprint.ToUpperInvariant()){ throw "Unexpected MSI signer thumbprint: $($signature.SignerCertificate.Thumbprint)" }
 if($SignerSubject -and $signature.SignerCertificate.Subject -ne $SignerSubject){ throw "Unexpected MSI signer: $($signature.SignerCertificate.Subject)" }
-}
 $legacy=Get-CimInstance Win32_Service -Filter "Name='MNSCloudAgent'" -ErrorAction SilentlyContinue
 if ($legacy -and $legacy.PathName -match 'powershell\.exe') { Stop-Service MNSCloudAgent -Force -ErrorAction SilentlyContinue; sc.exe delete MNSCloudAgent | Out-Null; Remove-Item 'C:\Program Files\MNSCloud\Agent' -Recurse -Force -ErrorAction SilentlyContinue }
 $msiArgs=@('/i', $msi, '/qn', '/norestart', "APIBASE=$ApiBase", "INSTALLLABEL=$InstallLabel", "PROXY=$Proxy")

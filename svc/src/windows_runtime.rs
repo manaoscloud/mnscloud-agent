@@ -910,12 +910,30 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         None
     };
     let destination = staged.join("current.msi");
-    if !copy_candidate(candidate, &destination, hash) {
+    // Undo staging when the candidate cannot be applied: drop it, restore the known-good package
+    // and the last recorded state, so no failed candidate or stale pending state is left behind.
+    let restore = || {
         let _ = fs::remove_file(&destination);
         if previous_sha256.is_some() {
             let _ = fs::rename(&previous, &current);
         }
+        match recorded.as_ref() {
+            Some(state) => {
+                let _ = write_update_state(&staged, state);
+            }
+            None => {
+                let _ = fs::remove_file(staged.join("update.json"));
+            }
+        }
+    };
+    if !copy_candidate(candidate, &destination, hash) {
+        restore();
         return fail("cannot stage MSI");
+    }
+    let policy = signature_policy();
+    if !verify_authenticode(&destination, &policy) {
+        restore();
+        return fail("MSI signature verification failed");
     }
     let state = crate::UpdateState {
         pending: true,
@@ -923,15 +941,12 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         started_at: now_seconds().to_string(),
         rollback: false,
         rollback_attempts: 0,
-        previous_sha256,
+        previous_sha256: previous_sha256.clone(),
         failed: false,
     };
     if !write_update_state(&staged, &state) {
+        restore();
         return fail("cannot write update state");
-    }
-    let policy = signature_policy();
-    if !verify_authenticode(&destination, &policy) {
-        return fail("MSI signature verification failed");
     }
     let launched = Command::new("msiexec.exe")
         .args([
@@ -944,6 +959,9 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         ])
         .spawn()
         .is_ok();
+    if !launched {
+        restore();
+    }
     PipeResponse {
         v: 1,
         request_id: request_id.into(),
