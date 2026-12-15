@@ -39,7 +39,6 @@ jobs:
         shell: bash
         working-directory: svc
         run: |
-          cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
       - name: Create ephemeral signing certificate

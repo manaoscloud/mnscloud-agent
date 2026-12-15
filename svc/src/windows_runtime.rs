@@ -30,7 +30,7 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, MoveFileExW, ReadFile,
-    WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+    WriteFile, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, GETFINALPATHNAMEBYHANDLE_FLAGS,
     MOVEFILE_REPLACE_EXISTING, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -147,7 +147,7 @@ fn materialize_install_json() {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
             PCWSTR(key_name.as_ptr()),
-            GETFINALPATHNAMEBYHANDLE_FLAGS(0),
+            0,
             KEY_READ | KEY_SET_VALUE,
             &mut key,
         )
@@ -924,12 +924,7 @@ fn open_update_candidate(path: &Path) -> Result<std::fs::File, &'static str> {
 fn handle_path_is_in_updates(handle: HANDLE) -> bool {
     let mut buffer = vec![0_u16; 32768];
     let length = unsafe {
-        GetFinalPathNameByHandleW(
-            handle,
-            PWSTR(buffer.as_mut_ptr()),
-            buffer.len() as u32,
-            0,
-        )
+        GetFinalPathNameByHandleW(handle, &mut buffer, GETFINALPATHNAMEBYHANDLE_FLAGS(0))
     };
     if length == 0 || length as usize >= buffer.len() {
         return false;
