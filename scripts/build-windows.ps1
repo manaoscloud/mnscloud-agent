@@ -38,7 +38,7 @@ function Assert-Signature([string]$Path) {
   $signature = Get-AuthenticodeSignature $Path
   if ($signature.Status -ne 'Valid') { throw "Authenticode signature is not valid for $Path ($($signature.Status))." }
   if ($env:SIGNER_SUBJECT -and $signature.SignerCertificate.Subject -ne $env:SIGNER_SUBJECT) {
-    throw "Unexpected signer subject for $Path: $($signature.SignerCertificate.Subject)"
+    throw "Unexpected signer subject for ${Path}: $($signature.SignerCertificate.Subject)"
   }
 }
 
