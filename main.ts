@@ -660,6 +660,7 @@ function nginxEdgeWebappsIni(parsed: IniConfig): NginxEdgeWebappsIni {
 
 /** Re-reads nginx.env so a reconciled webapps path reaches ThemeDomains without a restart. */
 async function refreshNginxEdgeWebapps(config: AgentConfig) {
+  if (IS_WINDOWS) return;
   Object.assign(
     config,
     nginxEdgeWebapps(config.nginxEdgeWebappsIni, await loadKeyValueEnv(NGINX_RUNTIME_ENV_PATH)),
@@ -669,7 +670,9 @@ async function refreshNginxEdgeWebapps(config: AgentConfig) {
 async function loadConfig(): Promise<AgentConfig> {
   const parsed = parseIni(await Deno.readTextFile(CONFIG_PATH));
   const build = await loadBuildMetadata();
-  const nginxRuntimeEnv = await loadKeyValueEnv(NGINX_RUNTIME_ENV_PATH);
+  // nginx.env is a Linux-only optional runtime override. Windows must not probe the POSIX path:
+  // the compiled service intentionally does not have read permission outside ProgramData.
+  const nginxRuntimeEnv = IS_WINDOWS ? {} : await loadKeyValueEnv(NGINX_RUNTIME_ENV_PATH);
   const defaultStateDir = IS_WINDOWS
     ? `${PROGRAM_DATA}\\MNSCloud\\Agent`
     : "/var/lib/mnscloud/agent";
