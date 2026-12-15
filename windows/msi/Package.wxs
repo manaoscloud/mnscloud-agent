@@ -43,7 +43,7 @@
     <SetProperty Id="NOPROXY" Value="[CMDLINE_NOPROXY]" After="AppSearch" Sequence="first" Condition="CMDLINE_NOPROXY" />
     <SetProperty Id="REQUIRESIGNATURE" Value="[CMDLINE_REQUIRESIGNATURE]" After="AppSearch" Sequence="first" Condition="CMDLINE_REQUIRESIGNATURE" />
     <SetProperty Id="SIGNERSUBJECT" Value="[CMDLINE_SIGNERSUBJECT]" After="AppSearch" Sequence="first" Condition="CMDLINE_SIGNERSUBJECT" />
-    <SetProperty Id="REQUIRESIGNATURE" Value="1" After="AppSearch" Sequence="first" Condition="NOT REQUIRESIGNATURE" />
+    <SetProperty Id="REQUIRESIGNATURE" Action="SetREQUIRESIGNATUREDefault" Value="1" After="SetREQUIRESIGNATURE" Sequence="first" Condition="NOT REQUIRESIGNATURE" />
     <SetProperty Id="AddAgentGroups" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;foreach ($sid in 'S-1-5-32-558','S-1-5-32-573') { Add-LocalGroupMember -SID $sid -Member 'NT SERVICE\MNSCloudAgent' -ErrorAction SilentlyContinue }; exit 0&quot;" Before="AddAgentGroups" Sequence="execute" Condition="NOT REMOVE" />
     <CustomAction Id="AddAgentGroups" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="check" />
   </Fragment>
