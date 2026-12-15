@@ -30,10 +30,10 @@ account Performance Monitor Users and Event Log Readers. Operational service eve
 An apply rejection is returned over the helper pipe with a specific reason and is written to
 `agent.log` as `Windows update apply failed.`. The Agent includes the job UUID, target version, and
 the same reason in its warning log and sends that reason to the job `/fail` endpoint. An empty
-`SignerSubject` registry value is treated as unset; a pinned signer thumbprint is sufficient for
-the provisional certificate's `UnknownError` Authenticode status. Staging failures distinguish
-opening, copying, hashing, signature verification, state writing, and `msiexec` launch failures;
-the helper never reports a bare apply failure.
+`SignerSubject` registry value is treated as unset; a pinned signer thumbprint is sufficient for the
+provisional certificate's `UnknownError` Authenticode status. Staging failures distinguish opening,
+copying, hashing, signature verification, state writing, and `msiexec` launch failures; the helper
+never reports a bare apply failure.
 
 Updates download the tagged MSI and `SHA256SUMS`, verify SHA-256, then pass the candidate to the
 native helper. The helper validates the candidate through a non-reparse file handle, requires a
