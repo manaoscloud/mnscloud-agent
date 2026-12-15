@@ -7,6 +7,19 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 function Assert-True([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
+function Get-MsiIdentity([string]$Path) {
+  if (-not (Test-Path $Path)) { return }
+  $installer = New-Object -ComObject WindowsInstaller.Installer
+  $database = $installer.OpenDatabase($Path, 0)
+  $view = $database.OpenView("SELECT Property, `Value` FROM Property WHERE Property='ProductCode' OR Property='UpgradeCode' OR Property='ProductVersion'")
+  $view.Execute()
+  $values = @{}
+  while ($record = $view.Fetch()) {
+    $values[$record.StringData(1)] = $record.StringData(2)
+  }
+  $view.Close()
+  [pscustomobject]@{ Path = $Path; ProductCode = $values.ProductCode; UpgradeCode = $values.UpgradeCode; ProductVersion = $values.ProductVersion }
+}
 function Write-E2EDiagnostics {
   Write-Host '::group::Windows E2E diagnostics'
   if (Test-Path $mockErr) {
@@ -45,9 +58,22 @@ function Write-E2EDiagnostics {
   if (Test-Path $msiLog) {
     Write-Host '--- update-msi.log (last 40 lines) ---'
     Get-Content $msiLog -Tail 40
+    Write-Host '--- update-msi.log action and upgrade lines ---'
+    Select-String -Path $msiLog -Pattern 'Action start|ProductCode|FindRelatedProducts|RemoveExistingProducts|InstallFiles|StopServices|StartServices|DeleteServices|Won.t Overwrite|already installed|Skipping action|MIGRATE|UPGRADINGPRODUCTCODE' |
+      Select-Object -Last 200 | ForEach-Object { $_.Line }
   } else {
     Write-Host 'update-msi.log is not available.'
   }
+  $commandLog = Join-Path $stateDir 'logs\update-msi-command.log'
+  if (Test-Path $commandLog) {
+    Write-Host '--- exact helper msiexec command line ---'
+    Get-Content $commandLog -Raw
+  } else {
+    Write-Host 'update-msi-command.log is not available.'
+  }
+  Write-Host '--- MSI identity ---'
+  Get-MsiIdentity $MsiPath | Format-List | Out-String | Write-Host
+  Get-MsiIdentity $UpdateMsiPath | Format-List | Out-String | Write-Host
   Write-Host '--- services ---'
   Get-Service MNSCloudAgent,MNSCloudAgentHelper -ErrorAction SilentlyContinue |
     Format-Table Name,Status,StartType -AutoSize | Out-String | Write-Host

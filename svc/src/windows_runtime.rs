@@ -1189,17 +1189,22 @@ fn launch_update_msi(package: &Path) -> Result<Child, String> {
     fs::create_dir_all(log_dir)
         .map_err(|error| format!("cannot create msiexec log directory: {error}"))?;
     let log_path = log_dir.join("update-msi.log");
+    let package_text = package.to_string_lossy().into_owned();
+    let log_text = log_path.to_string_lossy().into_owned();
+    let arguments = [
+        "/i",
+        package_text.as_str(),
+        "/qn",
+        "/norestart",
+        "/l*v",
+        log_text.as_str(),
+    ];
+    let command_line = format!("msiexec.exe {}", arguments.join(" "));
+    let command_log = log_dir.join("update-msi-command.log");
+    fs::write(&command_log, format!("{command_line}\n"))
+        .map_err(|error| format!("cannot write msiexec command log: {error}"))?;
     Command::new("msiexec.exe")
-        .args([
-            "/i",
-            package.to_string_lossy().as_ref(),
-            "/qn",
-            "/norestart",
-            "/l*v",
-            log_path.to_string_lossy().as_ref(),
-            "REINSTALL=ALL",
-            "REINSTALLMODE=vomus",
-        ])
+        .args(arguments)
         // The MSI upgrades both services, including this helper. Keep msiexec outside the
         // helper's service process/job lifetime so the install survives service replacement.
         .creation_flags(0x0000_0008 | 0x0000_0200 | 0x0100_0000)

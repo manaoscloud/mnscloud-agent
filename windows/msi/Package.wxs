@@ -2,7 +2,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <?define ServiceSid = S-1-5-80-1121963551-3657310986-1498996969-3477808975-4066092160 ?>
   <Package Name="MNSCloud Agent" Manufacturer="MNSCloud" Version="$(var.Version)" UpgradeCode="8b27de3f-8055-4ce3-bd0d-7e8f2a503a88" Scope="perMachine">
-    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer MNSCloud Agent is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="no" Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer MNSCloud Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ENROLLMENTTOKEN" Hidden="yes" Secure="yes" /><Property Id="KEEPSTATE" Secure="yes" />
     <Property Id="APIBASE" Secure="yes"><RegistrySearch Id="ApiBaseSearch" Root="HKLM" Key="SOFTWARE\MNSCloud\Agent\Install" Name="ApiBase" Type="raw" /></Property>
