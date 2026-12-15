@@ -357,20 +357,19 @@ starts within about 2 s instead of waiting up to `poll_interval_ms`. When the AP
 `waitSeconds > 0` the next lease follows after 1 s; an API without long-poll answers at once and the
 lane keeps `poll_interval_ms`.
 
-Windows hosts use Windows-specific capabilities:
+Windows support is a preview. Install, update, and uninstall scripts exist, but the service wrapper
+is not a native Windows service and there is no signed package. Support for Windows Server
+2019/2022/2025 and Windows 10/11 is planned and has not yet been verified on real hosts.
+
+Windows hosts use these implemented capabilities:
 
 ```ini
 [capabilities]
-windows.status = true
 windows.package.install = true
 windows.service.manage = true
-windows.file.manage = true
-windows.eventlog.read = true
-windows.firewall.manage = true
-windows.defender.status = true
+mnscloud.agent.update = true
 security.crowdsec.manage = true
 security.windows.firewall.manage = true
-security.windows.eventlog.read = true
 security.windows.defender.manage = false
 shell.exec = false
 ```
@@ -453,15 +452,11 @@ Capabilities are stable, granular names. Examples:
 - `voip.freeswitch.manage`
 - `docker.manage`
 - `shell.exec`
-- `windows.status`
 - `windows.package.install`
 - `windows.service.manage`
-- `windows.file.manage`
-- `windows.eventlog.read`
-- `windows.firewall.manage`
-- `windows.defender.status`
+- `mnscloud.agent.update`
+- `security.crowdsec.manage`
 - `security.windows.firewall.manage`
-- `security.windows.eventlog.read`
 - `security.windows.defender.manage`
 
 The Agent declares capabilities in heartbeat requests. The API uses capabilities together with

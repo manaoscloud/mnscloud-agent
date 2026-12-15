@@ -1,6 +1,6 @@
 param(
   [string]$ApiBase = $env:MNSCLOUD_API_BASE,
-  [string]$Name = $env:AGENT_NAME,
+  [string]$InstallLabel = $env:MNSCLOUD_AGENT_INSTALL_LABEL,
   [string]$Ref = $env:MNSCLOUD_AGENT_REF
 )
 
@@ -15,6 +15,20 @@ if (-not $Ref) {
   throw "-Ref is required. Production Agent updates must use a release tag/ref."
 }
 
+# Reuse the API base URL and install label of the existing installation unless given explicitly.
+$ConfigFile = Join-Path $env:ProgramData "MNSCloud\Agent\agent.conf"
+if (Test-Path $ConfigFile) {
+  $agentSection = [regex]::Match((Get-Content $ConfigFile -Raw), '(?ms)^\[agent\]\s*\r?\n(.*?)(?=^\[|\z)').Groups[1].Value
+  if (-not $ApiBase) {
+    $match = [regex]::Match($agentSection, '(?m)^api_base\s*=\s*([^\r\n]+)')
+    if ($match.Success) { $ApiBase = $match.Groups[1].Value.Trim() }
+  }
+  if (-not $InstallLabel) {
+    $match = [regex]::Match($agentSection, '(?m)^name\s*=\s*([^\r\n]+)')
+    if ($match.Success) { $InstallLabel = $match.Groups[1].Value.Trim() }
+  }
+}
+
 if (Test-Path (Join-Path $RepoDir ".git")) {
   Push-Location $RepoDir
   try {
@@ -27,6 +41,10 @@ if (Test-Path (Join-Path $RepoDir ".git")) {
   throw "Repository metadata not found; cannot check out $Ref."
 }
 
-& "$PSScriptRoot\install-agent-windows.ps1" -ApiBase $ApiBase -Name $Name
+if ($InstallLabel) {
+  & "$PSScriptRoot\install-agent-windows.ps1" -ApiBase $ApiBase -InstallLabel $InstallLabel
+} else {
+  & "$PSScriptRoot\install-agent-windows.ps1" -ApiBase $ApiBase
+}
 Restart-Service -Name "MNSCloudAgent" -Force
 Get-Service -Name "MNSCloudAgent"
