@@ -257,7 +257,8 @@ Invoke-Step {
   Copy-Item -Path $DenoSource -Destination $DenoPath -Force
   Copy-Item -Path "$PSScriptRoot\..\main.ts" -Destination "$InstallDir\main.ts" -Force
   Copy-Item -Path "$PSScriptRoot\..\windows-privileged.ts" -Destination "$InstallDir\windows-privileged.ts" -Force
-  Copy-Item -Path "$PSScriptRoot\..\windows\ps" -Destination "$InstallDir\windows\ps" -Recurse -Force
+  New-Item -ItemType Directory -Force -Path "$InstallDir\windows\ps" | Out-Null
+  Copy-Item -Path "$PSScriptRoot\..\windows\ps\*" -Destination "$InstallDir\windows\ps" -Recurse -Force
   Copy-Item -Path "$PSScriptRoot\..\host-resources.ts" -Destination "$InstallDir\host-resources.ts" -Force
   Copy-Item -Path "$PSScriptRoot\..\bounded-io.ts" -Destination "$InstallDir\bounded-io.ts" -Force
   Copy-Item -Path "$PSScriptRoot\..\scheduler.ts" -Destination "$InstallDir\scheduler.ts" -Force
