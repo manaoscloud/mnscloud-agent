@@ -24,7 +24,7 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+    ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_ERROR_TYPE,
@@ -54,14 +54,10 @@ const UPDATE_ROOT: &str = r"C:\ProgramData\MNSCloud\Agent\updates";
 pub fn run() {
     match std::env::args().nth(1).as_deref() {
         Some("version") => println!("{}", env!("MNSCLOUD_VERSION")),
-        Some("agent") => {
-            service_dispatcher::start(AGENT_SERVICE, agent_service_main)
-                .expect("start agent service")
-        }
-        Some("helper") => {
-            service_dispatcher::start(HELPER_SERVICE, helper_service_main)
-                .expect("start helper service")
-        }
+        Some("agent") => service_dispatcher::start(AGENT_SERVICE, agent_service_main)
+            .expect("start agent service"),
+        Some("helper") => service_dispatcher::start(HELPER_SERVICE, helper_service_main)
+            .expect("start helper service"),
         _ => {
             eprintln!("usage: mnscloud-agent-svc.exe <agent|helper|version>");
             std::process::exit(2);
@@ -287,9 +283,8 @@ fn create_pipe() -> windows::core::Result<HANDLE> {
         )
     };
     unsafe {
-        let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
-            descriptor.0,
-        ));
+        let _ =
+            windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(descriptor.0));
     }
     if result == INVALID_HANDLE_VALUE {
         Err(windows::core::Error::from_win32())
@@ -329,8 +324,7 @@ fn log_rejected_client() {
     let source = wide("MNSCloudAgentHelper");
     let message = wide("Rejected unauthorized named-pipe client.");
     unsafe {
-        let Ok(event_source) = RegisterEventSourceW(PCWSTR::null(), PCWSTR(source.as_ptr()))
-        else {
+        let Ok(event_source) = RegisterEventSourceW(PCWSTR::null(), PCWSTR(source.as_ptr())) else {
             return;
         };
         let strings = [PCWSTR(message.as_ptr())];
@@ -480,19 +474,19 @@ fn execute_script(
         600
     };
     let result: std::io::Result<(bool, String, String)> = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-                &encoded,
-            ])
-            .env("MNSCLOUD_PS_PARAMS", params.to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .and_then(|mut child| collect_child(&mut child, timeout));
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .env("MNSCLOUD_PS_PARAMS", params.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| collect_child(&mut child, timeout));
     match result {
         Ok((success, stdout, stderr)) => PipeResponse {
             v: 1,
