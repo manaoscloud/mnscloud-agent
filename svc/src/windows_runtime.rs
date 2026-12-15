@@ -260,7 +260,7 @@ fn read_registry_string(key: HKEY, name: &str) -> Result<Option<String>, ()> {
             Some(&mut size),
         )
     };
-    if result != ERROR_SUCCESS || size % 2 != 0 {
+    if result != ERROR_SUCCESS || !size.is_multiple_of(2) {
         return Err(());
     }
     bytes.truncate(size as usize);
@@ -918,7 +918,7 @@ fn open_update_candidate(path: &Path) -> Result<std::fs::File, &'static str> {
         }
         return Err("MSI path is a reparse point or outside updates");
     }
-    Ok(unsafe { std::fs::File::from_raw_handle(handle.0 as *mut c_void) })
+    Ok(unsafe { std::fs::File::from_raw_handle(handle.0) })
 }
 
 fn handle_path_is_in_updates(handle: HANDLE) -> bool {
