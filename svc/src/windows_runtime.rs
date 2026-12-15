@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_CONNECTED, ERROR_SUCCESS,
     HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -48,7 +48,7 @@ use windows::Win32::System::EventLog::{
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
@@ -109,7 +109,7 @@ fn helper_call() -> Result<(), String> {
         let result = unsafe {
             CreateFileW(
                 PCWSTR(path.as_ptr()),
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 None,
                 OPEN_EXISTING,
@@ -117,14 +117,16 @@ fn helper_call() -> Result<(), String> {
                 None,
             )
         };
-        if result != INVALID_HANDLE_VALUE {
-            break result;
+        match result {
+            Ok(handle) => break handle,
+            Err(_) => {
+                let error = windows::Win32::Foundation::GetLastError();
+                if error != windows::Win32::Foundation::ERROR_PIPE_BUSY {
+                    return Err(format!("helper pipe open failed: os error {}", error.0));
+                }
+            }
         }
-        let error = windows::Win32::Foundation::GetLastError();
-        if error != windows::Win32::Foundation::ERROR_PIPE_BUSY {
-            return Err(format!("helper pipe open failed: os error {}", error.0));
-        }
-        if unsafe { WaitNamedPipeW(PCWSTR(path.as_ptr()), 3_000).is_err() } {
+        if !unsafe { WaitNamedPipeW(PCWSTR(path.as_ptr()), 3_000).as_bool() } {
             let error = windows::Win32::Foundation::GetLastError();
             return Err(format!("helper pipe wait failed: os error {}", error.0));
         }
@@ -141,7 +143,10 @@ fn helper_call() -> Result<(), String> {
     if response.len() > crate::MAX_REQUEST {
         return Err("helper pipe response exceeds 64 KiB".into());
     }
-    let line = response.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let line = response
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
     serde_json::from_slice::<crate::PipeResponse>(line)
         .map_err(|_| "helper pipe returned invalid JSON".to_string())?;
     std::io::stdout()
