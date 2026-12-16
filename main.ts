@@ -208,6 +208,7 @@ import {
   parsePublicIpv6Addresses,
   type ResourceSample,
 } from "./host-resources.ts";
+import { decideSelfUpdateOutcome } from "./self-update-outcome.ts";
 type AgentConfig = {
   os: "linux" | "windows" | "macos" | "other";
   apiBase: string;
@@ -365,6 +366,7 @@ const AGENT_OS = agentOs();
 const PROGRAM_DATA = Deno.env.get("ProgramData") ?? "C:\\ProgramData";
 const CONFIG_PATH = Deno.env.get("MNSCLOUD_AGENT_CONFIG") ??
   (IS_WINDOWS ? `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.conf` : "/etc/mnscloud/agent/agent.conf");
+const SELF_UPDATE_OUTCOME_PATH = "/var/lib/mnscloud/agent/self-update-result.json";
 const CROWDSEC_LOCAL_API_LISTEN_URI = "127.0.0.1:7422";
 const CROWDSEC_LOCAL_API_URL = `http://${CROWDSEC_LOCAL_API_LISTEN_URI}/`;
 
@@ -1196,6 +1198,28 @@ async function optionalRead(path: string) {
   } catch {
     return "";
   }
+}
+
+async function reportSelfUpdateOutcome(
+  config: AgentConfig,
+  lastReportedAt: string | null,
+  now: number,
+) {
+  if (config.os !== "linux") return lastReportedAt;
+  const content = await optionalRead(SELF_UPDATE_OUTCOME_PATH);
+  const action = decideSelfUpdateOutcome(content, config.version, lastReportedAt, now);
+  if (!action) return lastReportedAt;
+  if (action.kind === "failed") {
+    log("error", "Agent self-update failed.", {
+      targetRef: action.targetRef,
+      step: action.step,
+      exitCode: action.exitCode,
+      outputTail: action.outputTail,
+    });
+  } else {
+    log("info", "Agent self-update applied.", { targetRef: action.targetRef });
+  }
+  return action.at;
 }
 
 function bearerHeaders(token: string, agentUUID: string) {
@@ -5346,7 +5370,7 @@ async function executeRuntimeUpdateJob(
     if (product !== "mnscloud-agent") {
       await heartbeat(config, agentUUID, agentToken);
     }
-    log("info", "Runtime update completed.", {
+    log("info", scheduled ? "Runtime update scheduled." : "Runtime update completed.", {
       jobUUID: job.jobUUID,
       product,
       targetRef,
@@ -9035,6 +9059,12 @@ async function main() {
   let lastCyberSecuritySync = 0;
   let lastCapabilitiesRefresh = Date.now();
   let lastSelfObservation = 0;
+  let lastSelfUpdateReportedAt: string | null = null;
+  lastSelfUpdateReportedAt = await reportSelfUpdateOutcome(
+    config,
+    lastSelfUpdateReportedAt,
+    Date.now(),
+  );
   let jobPolling = false;
   let jobLongPoll = false;
   const reportError = (lane: string) => (error: unknown) =>
@@ -9053,6 +9083,11 @@ async function main() {
       async () => {
         const now = Date.now();
         if (now - lastSelfObservation >= 300000) {
+          lastSelfUpdateReportedAt = await reportSelfUpdateOutcome(
+            config,
+            lastSelfUpdateReportedAt,
+            now,
+          );
           const usage = Deno.memoryUsage();
           log("info", "Agent resource usage.", {
             rssBytes: usage.rss,
