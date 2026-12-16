@@ -133,9 +133,10 @@ mod windows_collector {
     use windows::Win32::System::Services::{
         CloseServiceHandle, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW,
         QueryServiceConfig2W, QueryServiceConfigW, ENUM_SERVICE_STATUS_PROCESSW,
-        SC_ENUM_PROCESS_INFO, SC_MANAGER_CONNECT, SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
-        SERVICE_DELAYED_AUTO_START_INFO, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
-        SERVICE_RUNNING, SERVICE_STATE_ALL, SERVICE_WIN32,
+        SC_ENUM_PROCESS_INFO, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE,
+        SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_DELAYED_AUTO_START_INFO,
+        SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_STATE_ALL,
+        SERVICE_WIN32,
     };
     use windows::Win32::System::SystemInformation::{
         GetSystemInfo, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
@@ -411,7 +412,15 @@ mod windows_collector {
         }
     }
     fn service_json() -> Vec<Value> {
-        let Ok(manager) = (unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }) else {
+        // EnumServicesStatusExW needs SC_MANAGER_ENUMERATE_SERVICE; CONNECT alone
+        // makes the size probe fail and the list come back empty.
+        let Ok(manager) = (unsafe {
+            OpenSCManagerW(
+                None,
+                None,
+                SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE,
+            )
+        }) else {
             return Vec::new();
         };
         let (mut needed, mut returned, mut resume) = (0_u32, 0_u32, 0_u32);
@@ -434,10 +443,13 @@ mod windows_collector {
             };
             return Vec::new();
         }
-        let mut buffer = vec![0_u64; (needed as usize).div_ceil(size_of::<u64>())];
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), needed as usize)
-        };
+        // Headroom for services registered between the size probe and the read;
+        // restart the enumeration from the first entry.
+        let size = needed as usize + 16 * 1024;
+        resume = 0;
+        let mut buffer = vec![0_u64; size.div_ceil(size_of::<u64>())];
+        let bytes =
+            unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), size) };
         if unsafe {
             EnumServicesStatusExW(
                 manager,
