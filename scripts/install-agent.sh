@@ -821,6 +821,7 @@ main() {
   run "cp '${AGENT_SOURCE_DIR}/windows-update.ts' '${install_dir}/windows-update.ts'"
   run "install -m 0755 '${AGENT_SOURCE_DIR}/filesystem-transfer.py' '${install_dir}/filesystem-transfer.py'"
   run "cp '${AGENT_SOURCE_DIR}/host-resources.ts' '${install_dir}/host-resources.ts'"
+  run "cp '${AGENT_SOURCE_DIR}/host-snapshot.ts' '${install_dir}/host-snapshot.ts'"
   run "cp '${AGENT_SOURCE_DIR}/bounded-io.ts' '${install_dir}/bounded-io.ts'"
   run "cp '${AGENT_SOURCE_DIR}/scheduler.ts' '${install_dir}/scheduler.ts'"
   run "cp '${AGENT_SOURCE_DIR}/self-update-outcome.ts' '${install_dir}/self-update-outcome.ts'"

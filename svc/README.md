@@ -34,6 +34,14 @@ text; the helper does not create a script or parameter file in a user-writable d
 two legacy update scripts that use `Get-Content`, the helper applies an in-memory compatibility
 wrapper before encoding the source, preserving the manifest hash and the existing legacy client.
 
+The native `host.metrics.collect` request does not invoke PowerShell. Its parameters are `{}` or
+`{"topProcesses":N}` where `N` is 1 through 20 (default 10). It returns one bounded JSON host
+snapshot containing Windows volumes, memory, CPU, physical disks, network adapters, stopped
+automatic services, and the union of the top processes by CPU and private memory. Counter rates are
+sampled by the resident native collector with `PdhAddEnglishCounterW` (the first request warms the
+query with two samples), and the response is capped at 1 MiB. Pagefile totals use the Windows
+memory-status pagefile total minus physical memory, matching the native Agent contract.
+
 ## Updates and rollback
 
 `agent.update.apply` is handled in Rust. It accepts `msiPath`, `sha256`, and a strict semantic

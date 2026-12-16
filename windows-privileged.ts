@@ -181,6 +181,21 @@ export async function runWindowsPrivileged(
   return parseHelperResponse(result, requestId);
 }
 
+/** Collects bounded host observations from the native helper without invoking PowerShell. */
+export async function runWindowsHostMetrics(topProcesses = 10, timeoutMs = 20_000) {
+  if (!Number.isInteger(topProcesses) || topProcesses < 1 || topProcesses > 20) {
+    throw new Error("Invalid top process count");
+  }
+  const requestId = crypto.randomUUID();
+  const result = await runHelperCommand(
+    "host.metrics.collect",
+    { topProcesses },
+    timeoutMs,
+    requestId,
+  );
+  return parseHelperResponse(result, requestId);
+}
+
 export function validateWindowsUpdateApply(params: unknown): {
   msiPath: string;
   sha256: string;
