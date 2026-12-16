@@ -108,9 +108,23 @@ pub struct PipeResponse {
 
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_OUTPUT: usize = 1024 * 1024;
+pub const MAX_RESPONSE_FRAME: usize = MAX_OUTPUT + 64 * 1024;
 
 pub fn encode_pipe_frame(json: &[u8]) -> Result<Vec<u8>, &'static str> {
     if json.len() > MAX_REQUEST {
+        return Err("frame too large");
+    }
+    if json.contains(&b'\n') {
+        return Err("frame contains newline");
+    }
+    let mut frame = Vec::with_capacity(json.len() + 1);
+    frame.extend_from_slice(json);
+    frame.push(b'\n');
+    Ok(frame)
+}
+
+pub fn encode_response_frame(json: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if json.len() > MAX_RESPONSE_FRAME {
         return Err("frame too large");
     }
     if json.contains(&b'\n') {
@@ -127,6 +141,16 @@ pub fn decode_pipe_frame(buffer: &[u8]) -> Result<&[u8], &'static str> {
         return Err("incomplete frame");
     };
     if end > MAX_REQUEST {
+        return Err("frame too large");
+    }
+    Ok(&buffer[..end])
+}
+
+pub fn decode_response_frame(buffer: &[u8]) -> Result<&[u8], &'static str> {
+    let Some(end) = buffer.iter().position(|byte| *byte == b'\n') else {
+        return Err("incomplete frame");
+    };
+    if end > MAX_RESPONSE_FRAME {
         return Err("frame too large");
     }
     Ok(&buffer[..end])
@@ -392,6 +416,7 @@ pub fn accepts_signature(result: &AuthenticodeResult, policy: &SignaturePolicy) 
     status_ok && (pinned || subject_ok) && thumbprint_ok
 }
 
+pub mod host_metrics;
 #[cfg(windows)]
 pub mod windows_runtime;
 
@@ -483,6 +508,16 @@ mod tests {
             encode_pipe_frame(b"bad\njson"),
             Err("frame contains newline")
         );
+    }
+
+    #[test]
+    fn response_frame_limit_includes_output_overhead() {
+        assert_eq!(MAX_RESPONSE_FRAME, MAX_OUTPUT + 64 * 1024);
+        assert!(encode_response_frame(&vec![b'x'; MAX_RESPONSE_FRAME]).is_ok());
+        assert!(encode_response_frame(&vec![b'x'; MAX_RESPONSE_FRAME + 1]).is_err());
+        let mut frame = vec![b'x'; MAX_RESPONSE_FRAME];
+        frame.push(b'\n');
+        assert!(decode_response_frame(&frame).is_ok());
     }
 
     #[test]

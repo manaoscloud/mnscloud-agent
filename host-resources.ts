@@ -1,6 +1,6 @@
 /** Local operating-system observations; authorization remains in the API. */
 export type ResourceSample = {
-  kind: "network" | "filesystem";
+  kind: "network" | "filesystem" | "cpu" | "physical_disk" | "pagefile" | "system";
   name: string;
   values: Record<string, number>;
 };

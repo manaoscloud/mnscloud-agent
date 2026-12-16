@@ -178,7 +178,11 @@ import {
   parseMaterial,
   udpTransport,
 } from "./network-device.ts";
-import { runWindowsPrivileged, runWindowsUpdateApply } from "./windows-privileged.ts";
+import {
+  runWindowsHostMetrics,
+  runWindowsPrivileged,
+  runWindowsUpdateApply,
+} from "./windows-privileged.ts";
 import { enrollWindowsAgent } from "./windows-enroll.ts";
 import { downloadWindowsUpdate } from "./windows-update.ts";
 import {
@@ -208,6 +212,13 @@ import {
   parsePublicIpv6Addresses,
   type ResourceSample,
 } from "./host-resources.ts";
+import {
+  capResources,
+  type HostSnapshot,
+  mapHostMetrics,
+  normalizeHostMetrics,
+  parseLinuxProcesses,
+} from "./host-snapshot.ts";
 import { decideSelfUpdateOutcome } from "./self-update-outcome.ts";
 type AgentConfig = {
   os: "linux" | "windows" | "macos" | "other";
@@ -1607,6 +1618,7 @@ async function collectSoftswitchRuntimeInventory(config: AgentConfig, nodeUUID: 
 
 export type HostMetrics = {
   resources?: ResourceSample[];
+  hostSnapshot?: HostSnapshot;
   observedAt: string;
   cpuUsagePercent: number | null;
   memoryTotalBytes: number;
@@ -1617,6 +1629,7 @@ export type HostMetrics = {
 
 let previousCpu: { total: number; idle: number } | null = null;
 let lastHostMetricsAt = 0;
+let windowsHelperWarningLogged = false;
 const pabxPresenceTracker = new PabxPresenceTracker();
 // Software inventory: collected in its own lane; the heartbeat only carries the hash.
 const securityInventory = new SecurityInventory({
@@ -1734,7 +1747,26 @@ export function parseRootDisk(value: string) {
 export async function collectHostMetrics(): Promise<HostMetrics | null> {
   try {
     if (IS_WINDOWS) {
-      // Fixed local queries only. Never execute a script supplied by a remote payload.
+      try {
+        const result = await runWindowsHostMetrics(10, 20_000);
+        if (result.code !== 0) throw new Error(result.stderr || "Windows host helper failed");
+        const mapped = mapHostMetrics(
+          normalizeHostMetrics(JSON.parse(result.stdout)) ?? (() => {
+            throw new Error("Invalid Windows host metrics");
+          })(),
+        );
+        return {
+          ...mapped.legacy,
+          resources: mapped.resources,
+          hostSnapshot: mapped.hostSnapshot,
+          observedAt: mapped.hostSnapshot.observedAt,
+        };
+      } catch {
+        if (!windowsHelperWarningLogged) {
+          windowsHelperWarningLogged = true;
+          log("warn", "Windows host metrics helper unavailable; using legacy PowerShell metrics.");
+        }
+      }
       const result = await runPowerShell(
         `$ErrorActionPreference='Stop';
 $o=Get-CimInstance Win32_OperatingSystem;
@@ -1747,7 +1779,7 @@ $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $o.SystemD
       return { ...JSON.parse(result.stdout), observedAt: new Date().toISOString() };
     }
     if (Deno.build.os !== "linux") return null;
-    const [counters, disk, network, filesystems, links] = await Promise.all([
+    const [counters, disk, network, filesystems, links, uptime, processes] = await Promise.all([
       // Deno guards /proc behind --allow-all. Use the existing bounded local-command
       // permission with fixed paths rather than broadening the service permissions.
       runLocalCommand("cat", ["/proc/stat", "/proc/meminfo"], 5000),
@@ -1766,15 +1798,32 @@ $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $o.SystemD
         "squashfs",
       ], 5000),
       runLocalCommand("ip", ["-j", "link", "show"], 5000).catch(() => ({ code: 1, stdout: "" })),
+      runLocalCommand("cat", ["/proc/uptime"], 5000).catch(() => ({ code: 1, stdout: "" })),
+      runLocalCommand("ps", ["-eo", "pid=,comm=,pcpu=,rss="], 5000).catch(() => ({
+        code: 1,
+        stdout: "",
+      })),
     ]);
     if (counters.code !== 0 || disk.code !== 0) throw new Error("Host counters query failed");
     const current = parseLinuxCpu(counters.stdout);
     const usage = cpuUsage(current, previousCpu);
     previousCpu = current;
+    const observedAt = new Date().toISOString();
+    const bootSeconds = /^\s*btime\s+(\d+)\s*$/m.exec(counters.stdout)?.[1];
+    const bootTime = bootSeconds ? new Date(Number(bootSeconds) * 1000).toISOString() : null;
+    const uptimeSeconds = /^\s*(\d+(?:\.\d+)?)/.exec(uptime.stdout)?.[1];
+    const system = uptimeSeconds ? Number(uptimeSeconds) : null;
     return {
-      observedAt: new Date().toISOString(),
+      observedAt,
       cpuUsagePercent: usage,
-      resources: [
+      resources: capResources([
+        ...(system !== null && Number.isFinite(system)
+          ? [{
+            kind: "system" as const,
+            name: "host",
+            values: { uptime_seconds: Math.floor(system) },
+          }]
+          : []),
         ...(network.code === 0
           ? parseNetworkCounters(
             network.stdout,
@@ -1784,7 +1833,13 @@ $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $o.SystemD
           )
           : []),
         ...(filesystems.code === 0 ? parseFilesystems(filesystems.stdout) : []),
-      ],
+      ]),
+      hostSnapshot: {
+        observedAt,
+        bootTime,
+        services: [],
+        topProcesses: processes.code === 0 ? parseLinuxProcesses(processes.stdout) : [],
+      },
       ...parseLinuxMemory(counters.stdout),
       ...parseRootDisk(disk.stdout),
     };
@@ -2026,6 +2081,7 @@ async function performHeartbeat(
       securityInventory: securityInventory.heartbeatField(),
       cyberSecurityStatus: cyberSecurityStatus ?? undefined,
       hostMetrics: hostMetrics ?? undefined,
+      hostSnapshot: hostMetrics?.hostSnapshot,
       voipLoad: voipLoad.length
         ? voipLoad.map((load) => ({
           ...load,

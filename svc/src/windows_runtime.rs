@@ -2,9 +2,10 @@
 #![cfg(windows)]
 
 use crate::{
-    accepts_signature, authorized_token_sid, backoff, decode_pipe_frame, encode_pipe_frame,
-    expected_agent_path, parse_config, parse_request, valid_sha256, valid_version, validate_script,
-    virtual_service_sid, AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT,
+    accepts_signature, authorized_token_sid, backoff, decode_pipe_frame, decode_response_frame,
+    encode_pipe_frame, encode_response_frame, expected_agent_path, parse_config, parse_request,
+    valid_sha256, valid_version, validate_script, virtual_service_sid, AuthenticodeResult,
+    InstallValues, PipeResponse, MAX_OUTPUT, MAX_RESPONSE_FRAME,
 };
 use sha2::Digest;
 use std::ffi::{c_void, OsStr};
@@ -158,14 +159,14 @@ fn helper_call() -> Result<(), String> {
             return Err("helper pipe closed before response frame".into());
         }
         response.extend_from_slice(&chunk[..read]);
-        if response.len() > crate::MAX_REQUEST {
-            return Err("helper pipe response exceeds 64 KiB".into());
+        if response.len() > MAX_RESPONSE_FRAME {
+            return Err("helper pipe response exceeds the response frame limit".into());
         }
         if response.contains(&b'\n') {
             break;
         }
     }
-    let line = decode_pipe_frame(&response).map_err(str::to_owned)?;
+    let line = decode_response_frame(&response).map_err(str::to_owned)?;
     serde_json::from_slice::<crate::PipeResponse>(line)
         .map_err(|_| "helper pipe returned invalid JSON".to_string())?;
     std::io::stdout()
@@ -826,7 +827,7 @@ fn handle_client(handle: HANDLE) {
     let Ok(json) = serde_json::to_vec(&response) else {
         return;
     };
-    if let Ok(output) = encode_pipe_frame(&json) {
+    if let Ok(output) = encode_response_frame(&json) {
         let mut written = 0_u32;
         unsafe {
             let _ = WriteFile(handle, Some(&output), Some(&mut written as *mut u32), None);
@@ -969,6 +970,25 @@ fn process_request(handle: HANDLE) -> PipeResponse {
     };
     if request.id == "agent.update.apply" {
         return apply_update(&request.params, &request.request_id);
+    }
+    if request.id == "host.metrics.collect" {
+        return match crate::host_metrics::collect(&request.params) {
+            Ok(stdout) if stdout.len() <= MAX_OUTPUT => PipeResponse {
+                v: 1,
+                request_id: request.request_id,
+                code: 0,
+                stdout,
+                stderr: String::new(),
+            },
+            Ok(_) => error("host metrics output exceeds 1 MiB", 1),
+            Err(message) => PipeResponse {
+                v: 1,
+                request_id: request.request_id,
+                code: 2,
+                stdout: String::new(),
+                stderr: message,
+            },
+        };
     }
     match validate_script(&request.id, &request.params) {
         Ok(script) => execute_script(
