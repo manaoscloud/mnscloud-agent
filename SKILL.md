@@ -244,11 +244,11 @@ not claimed as instantaneous values.
 
 ## Bounded resource lifecycle
 
-Follow `agent.md` under "Resident resource budget and validation". Runtime helpers `bounded-io.ts`
-and `scheduler.ts` must ship with `main.ts` on Linux and Windows. Subprocess output must use bounded
-BYOB readers; do not restore repeated read-all `output()` calls in the resident runtime. Transfers
-must remain streaming with byte budgets, deadlines and cleanup. Preserve independent serial
-heartbeat/job lanes and single-flight heartbeat behavior. Run
+Follow `agent.md` under "Resident resource budget and validation". Runtime helpers `bounded-io.ts`,
+`scheduler.ts`, and `self-update-outcome.ts` must ship with `main.ts` on Linux and Windows.
+Subprocess output must use bounded BYOB readers; do not restore repeated read-all `output()` calls
+in the resident runtime. Transfers must remain streaming with byte budgets, deadlines and cleanup.
+Preserve independent serial heartbeat/job lanes and single-flight heartbeat behavior. Run
 `deno test --allow-all bounded-io_test.ts
 host-metrics_test.ts host-resources_test.ts` and both
 platform CI jobs. New local resource observations must not expose secrets or silently expand the
