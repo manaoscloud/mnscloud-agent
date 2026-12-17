@@ -1074,7 +1074,7 @@ fn process_security_request(id: &str, params: &Value, request_id: &str) -> PipeR
             params,
         ),
         "firewall.restore" => fixed_firewall_script(
-            "$state = ($env:MNSCLOUD_HELPER_PARAMS | ConvertFrom-Json).snapshot | ConvertFrom-Json; foreach ($profile in @($state)) { Set-NetFirewallProfile -Name $profile.Name -Enabled ([bool]$profile.Enabled) }",
+            "$state = ($env:MNSCLOUD_HELPER_PARAMS | ConvertFrom-Json).snapshot | ConvertFrom-Json; foreach ($profile in @($state)) { Set-NetFirewallProfile -Name $profile.Name -Enabled ([string]$profile.Enabled) }",
             params,
         ),
         "firewall.stop-bouncer" => fixed_firewall_script(
