@@ -220,6 +220,7 @@ import {
   parseLinuxProcesses,
 } from "./host-snapshot.ts";
 import { decideSelfUpdateOutcome } from "./self-update-outcome.ts";
+import { eventLogDeps, runEventLogCycle } from "./eventlog.ts";
 type AgentConfig = {
   os: "linux" | "windows" | "macos" | "other";
   apiBase: string;
@@ -238,6 +239,8 @@ type AgentConfig = {
   heartbeatIntervalMs: number;
   hostMetricsEnabled: boolean;
   hostMetricsIntervalMs: number;
+  eventlogIntervalMs: number;
+  eventlogStatePath: string;
   cyberSecuritySyncIntervalMs: number;
   agentUUIDFile: string;
   agentTokenFile: string;
@@ -457,6 +460,7 @@ async function applyRuntimeCapabilities(config: AgentConfig) {
   // Network diagnosis needs no installed runtime: every Agent (Linux and Windows) can probe.
   config.capabilities[DNS_PROBE_CAPABILITY] = true;
   config.capabilities[DNS_MONITOR_CAPABILITY] = true;
+  config.capabilities["windows.eventlog.read"] = IS_WINDOWS;
   // Cyber Security patch management (V6): typed updates through the host package manager.
   config.capabilities[PATCH_CAPABILITY] = IS_WINDOWS || await hostPackageManager() !== null;
   config.capabilities[PATCH_REBOOT_CAPABILITY] = config.capabilities[PATCH_CAPABILITY];
@@ -718,6 +722,15 @@ async function loadConfig(): Promise<AgentConfig> {
       30000,
       getNumber(parsed, "agent", "host_metrics_interval_ms", 60000),
     ),
+    eventlogIntervalMs: Math.min(
+      3600000,
+      Math.max(
+        60000,
+        Number(Deno.env.get("MNSCLOUD_AGENT_EVENTLOG_INTERVAL_SECONDS")) * 1000 ||
+          getNumber(parsed, "agent", "eventlog_interval_seconds", 60) * 1000,
+      ),
+    ),
+    eventlogStatePath: `${defaultStateDir}${IS_WINDOWS ? "\\" : "/"}eventlog-state.json`,
     requestTimeoutMs: Math.min(
       120000,
       Math.max(1000, getNumber(parsed, "agent", "request_timeout_ms", 30000)),
@@ -1185,7 +1198,7 @@ async function collectRuntimeVersions(config: AgentConfig) {
 }
 
 function log(
-  level: "info" | "warn" | "error",
+  level: "debug" | "info" | "warn" | "error",
   message: string,
   extra?: unknown,
 ) {
@@ -9125,6 +9138,20 @@ async function main() {
   let jobLongPoll = false;
   const reportError = (lane: string) => (error: unknown) =>
     log("warn", `Agent ${lane} failed.`, String(error));
+  const eventlogRequest = eventLogDeps(async (body) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.requestTimeoutMs);
+    try {
+      return await fetch(apiUrl(config, "/agent/eventlog"), {
+        method: "POST",
+        headers: bearerHeaders(await readText(config.agentTokenFile), agentUUID),
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }, (level, message, extra) => log(level, message, extra));
   const housekeepingCycle = new HousekeepingCycle({
     products: () => installedRuntimeProducts(config),
     extra: () => schemaArtifactsHousekeeping(config),
@@ -9209,6 +9236,19 @@ async function main() {
       60_000,
       reportError("security inventory"),
     ),
+    ...(IS_WINDOWS
+      ? [
+        runLane(
+          async () => {
+            const agentToken = await optionalRead(config.agentTokenFile);
+            if (!agentToken || !config.capabilities["windows.eventlog.read"]) return;
+            await runEventLogCycle(config.eventlogStatePath, eventlogRequest);
+          },
+          config.eventlogIntervalMs,
+          reportError("Windows Event Log"),
+        ),
+      ]
+      : []),
   ]);
 }
 

@@ -27,6 +27,19 @@ still preview support until a signed release is verified on real hosts; see `doc
    assignments.
 9. The Agent runs the job locally and reports success or failure.
 
+## Windows Event Log telemetry
+
+On Windows, the Agent declares `windows.eventlog.read` when the native helper is available and
+polls the helper every 60 seconds. The interval can be set with
+`MNSCLOUD_AGENT_EVENTLOG_INTERVAL_SECONDS` or `eventlog_interval_seconds` in `[agent]`, bounded to
+60 through 3600 seconds. The helper reads only the bounded System and Application filters and
+aggregates Security failed-logon events; it never performs full Event Log ingestion.
+
+Bookmarks are stored in `C:\ProgramData\MNSCloud\Agent\eventlog-state.json`. A batch advances
+bookmarks only after a successful API response, except HTTP 400, which drops the invalid batch and
+advances so it cannot block future collection. HTTP 404, 429, 5xx, and network failures retain the
+previous bookmarks for a later retry. Event message bodies are logged only at debug level.
+
 ## Secure Enrollment
 
 The preferred activation flow is enrollment-based. The MNSCloud API creates a single-use enrollment
