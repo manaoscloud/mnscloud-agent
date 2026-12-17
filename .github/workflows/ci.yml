@@ -180,6 +180,8 @@ jobs:
         run: bash tests/ssh_diagnostics_integration.sh
       - name: Shared Deno runtime selection
         run: bash scripts/test-deno-selection.sh
+      - name: Installer preflight and prompt handling
+        run: bash scripts/test-install-preflight.sh
       - name: apt/dpkg lock wait
         run: bash scripts/test-apt-lock-wait.sh
       - name: Gitleaks secret scan

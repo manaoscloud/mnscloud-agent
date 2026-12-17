@@ -155,6 +155,30 @@ detect_os() {
   esac
 }
 
+MIN_GLIBC_VERSION="2.27"
+MIN_GIT_VERSION="1.8.5"
+
+version_lt() {
+  [[ "$1" != "$2" && "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" == "$1" ]]
+}
+
+# Fail before any change on hosts the Agent runtime cannot run on: the Deno build needs
+# glibc >= 2.27 and the runtime kit uses `git -C` (git >= 1.8.5). CentOS 7 has glibc 2.17
+# and git 1.8.3, so the install used to stop later with a misleading manifest error.
+preflight_host() {
+  local glibc git_version
+  glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{ print $2 }')"
+  if [[ "$glibc" =~ ^[0-9]+[.][0-9]+ ]] && version_lt "$glibc" "$MIN_GLIBC_VERSION"; then
+    fail "This host has glibc ${glibc}; the MNSCloud Agent runtime (Deno) needs glibc ${MIN_GLIBC_VERSION} or newer. Upgrade the operating system to a supported release (Debian 12/13, Ubuntu 22.04/24.04 LTS, RHEL/Rocky/AlmaLinux 9/10). Nothing was changed."
+  fi
+  if command -v git >/dev/null 2>&1; then
+    git_version="$(git --version 2>/dev/null | awk '{ print $3 }')"
+    if [[ "$git_version" =~ ^[0-9]+[.][0-9]+[.][0-9]+ ]] && version_lt "${BASH_REMATCH[0]}" "$MIN_GIT_VERSION"; then
+      fail "This host has git ${git_version}; the Agent installer needs git ${MIN_GIT_VERSION} or newer. Upgrade the operating system to a supported release. Nothing was changed."
+    fi
+  fi
+}
+
 ensure_local_hostname() {
   local short_hostname fqdn
   short_hostname="$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)"
@@ -324,9 +348,11 @@ read_config_value() {
 
 prompt_value() {
   local prompt="$1" default_value="${2:-}" value=""
-  if [[ -t 0 && -z "${default_value}" ]]; then
+  # Ask only when the operator can see the question: update-agent.sh captures stdout and
+  # stderr, and a hidden read would leave the installer waiting with no visible prompt.
+  if [[ -t 0 && -t 2 && -z "${default_value}" ]]; then
     read -r -p "${prompt}: " value
-  elif [[ -t 0 ]]; then
+  elif [[ -t 0 && -t 2 ]]; then
     read -r -p "${prompt} [${default_value}]: " value
   fi
   printf "%s" "${value:-$default_value}"
@@ -417,7 +443,11 @@ bootstrap_latest_agent_release() {
   fi
 
   info "Latest ${INSTALL_CHANNEL} Agent release is ${version} (${ref}); switching installer before install."
-  exec bash "${AGENT_SOURCE_DIR}/scripts/update-agent.sh" --ref "$ref" "${ORIGINAL_ARGS[@]}" --skip-latest
+  # Values answered at the prompts go with the switch, so the release installer never asks again.
+  local resolved_args=()
+  [[ -n "$API_BASE" ]] && resolved_args+=(--api-base "$API_BASE")
+  [[ -n "$INSTALL_LABEL" ]] && resolved_args+=(--install-label "$INSTALL_LABEL")
+  exec bash "${AGENT_SOURCE_DIR}/scripts/update-agent.sh" --ref "$ref" "${ORIGINAL_ARGS[@]}" "${resolved_args[@]}" --skip-latest
 }
 
 write_agent_build_metadata() {
@@ -799,6 +829,7 @@ main() {
   local service_file="/etc/systemd/system/mnscloud-agent.service"
 
   require_root
+  preflight_host
   ensure_local_hostname
 
   hostname="$(hostname -f 2>/dev/null || hostname)"
@@ -806,6 +837,8 @@ main() {
   existing_install_label="$(read_config_value "$config_file" "agent" "name")"
   api_base="$(normalize_url "${API_BASE:-$(prompt_value "MNSCloud API base URL" "${existing_api_base:-$DEFAULT_API_BASE}")}")"
   install_label="${INSTALL_LABEL:-$(prompt_value "Local install label" "${existing_install_label:-$hostname}")}"
+  API_BASE="$api_base"
+  INSTALL_LABEL="$install_label"
   if ! $DRY_RUN; then
     install_packages "$(detect_os)"
   fi

@@ -121,15 +121,13 @@ run_step() {
   local output_file code
   output_file="$(mktemp)"
   STEP="$step"
+  # Stream the step output to the operator while keeping it for the outcome file.
   set +e
-  "$@" >"$output_file" 2>&1
-  code=$?
+  "$@" 2>&1 | tee "$output_file" | sanitize_output
+  code=${PIPESTATUS[0]}
   set -e
   STEP_OUTPUT="$(sanitize_output <"$output_file")"
   rm -f "$output_file"
-  if [[ -n "$STEP_OUTPUT" ]]; then
-    printf '%s\n' "$STEP_OUTPUT"
-  fi
   if [[ "$code" -ne 0 ]]; then
     write_result failed "$code" "$step" "$STEP_OUTPUT"
     return "$code"
