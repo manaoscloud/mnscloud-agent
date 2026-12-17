@@ -39,7 +39,7 @@
     {
       "id": "crowdsec-collection-install",
       "file": "crowdsec-collection-install.ps1",
-      "sha256": "fcae9f1c22ad55cc6d0b491e713166bf84ef2230283469284acd0ee19c861242",
+      "sha256": "dee99feb15593defe53caec0549cbd6e5e30ea9dc2d485d6dc291cbc9cf575c7",
       "params": { "collection": { "type": "string" } }
     },
     {
@@ -63,13 +63,13 @@
     {
       "id": "crowdsec-events-alerts",
       "file": "crowdsec-events-alerts.ps1",
-      "sha256": "c3b8d68dc65c51faed58cc850ea051e09177b82a1f882327ba016f862baaba9a",
+      "sha256": "8d1889b926eb738b7ddc0bf6781baa335a1d1a57d46fd1a7f89c552806ef29f0",
       "params": { "confirm": { "type": "boolean" } }
     },
     {
       "id": "crowdsec-events-decisions",
       "file": "crowdsec-events-decisions.ps1",
-      "sha256": "b081ead0edded552b6c8ad5462e64c4541c3620cb7b7c61c3f4bae0d4cd4e4a2",
+      "sha256": "754ac245897ed3e00b287ff9b2862eee37c985ae4afe5dd1db4dc6603a9eb2fb",
       "params": { "confirm": { "type": "boolean" } }
     },
     {

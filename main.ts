@@ -188,6 +188,8 @@ import {
   installWindowsPackages,
   runFirewallSafeguard,
   WINDOWS_BOUNCER_EXE,
+  WINDOWS_CROWDSEC_EXE,
+  WINDOWS_CSCLI_EXE,
   windowsCollectionFromScript,
 } from "./windows-installers.ts";
 import { enrollWindowsAgent } from "./windows-enroll.ts";
@@ -6774,7 +6776,11 @@ async function installWindowsCyberSecurityStack(
         await commandText('& "$env:ProgramFiles\\dotnet\\dotnet.exe" --list-runtimes', ""),
       ),
     installerPresent: async (id) => {
-      if (id === "crowdsec") return /1\.8\.3/.test(await commandText("crowdsec -version", ""));
+      if (id === "crowdsec") {
+        return /1\.8\.3/.test(
+          await commandText(`& "${WINDOWS_CROWDSEC_EXE}" -version 2>&1 | Out-String; exit 0`, ""),
+        );
+      }
       if (id === "crowdsec-firewall-bouncer") {
         // The bouncer prints its version on stderr and exits non-zero.
         return /0\.0\.6/.test(
@@ -7317,21 +7323,22 @@ async function windowsServiceStatus(serviceNames: string[]) {
   return status === "running" ? "running" : status === "missing" ? "missing" : "stopped";
 }
 
-/** The bouncer executable at its MSI install path, which is not on the service PATH. */
-async function windowsInstalledBouncer() {
-  const path = await commandText(
-    `$path = "${WINDOWS_BOUNCER_EXE}"; if (Test-Path -LiteralPath $path) { $path }`,
+/** An executable at its MSI install path: a package installed after the Agent started is not on its PATH. */
+async function windowsInstalledExe(path: string) {
+  const found = await commandText(
+    `$path = "${path}"; if (Test-Path -LiteralPath $path) { $path }`,
     "",
   );
-  return path.trim() || null;
+  return found.trim() || null;
 }
 
 async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
-  const crowdsec = await commandAvailable("crowdsec");
-  const cscli = await commandAvailable("cscli");
+  const crowdsec = await commandAvailable("crowdsec") ??
+    await windowsInstalledExe(WINDOWS_CROWDSEC_EXE);
+  const cscli = await commandAvailable("cscli") ?? await windowsInstalledExe(WINDOWS_CSCLI_EXE);
   const bouncer = await commandAvailable("cs-windows-firewall-bouncer") ??
     await commandAvailable("crowdsec-windows-firewall-bouncer") ??
-    await windowsInstalledBouncer();
+    await windowsInstalledExe(WINDOWS_BOUNCER_EXE);
 
   const hostname = await commandText("[System.Net.Dns]::GetHostName()");
   const osName = await commandText(

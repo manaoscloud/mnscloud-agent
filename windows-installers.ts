@@ -134,6 +134,10 @@ export function windowsCollectionFromScript(script: string): string | null {
 export const WINDOWS_BOUNCER_EXE =
   "$env:ProgramFiles\\CrowdSec\\bouncers\\cs-windows-firewall-bouncer\\cs-windows-firewall-bouncer.exe";
 
+/** CrowdSec MSI install paths, used when the Agent started before CrowdSec was installed. */
+export const WINDOWS_CROWDSEC_EXE = "$env:ProgramFiles\\CrowdSec\\crowdsec.exe";
+export const WINDOWS_CSCLI_EXE = "$env:ProgramFiles\\CrowdSec\\cscli.exe";
+
 /** Get-NetFirewallProfile serializes Enabled as a GpoBoolean: 1/0 on Windows PowerShell, true/false elsewhere. */
 export function anyWindowsFirewallProfileEnabled(profilesJson: string): boolean {
   return /"Enabled"\s*:\s*(true|1)\b/i.test(profilesJson);
