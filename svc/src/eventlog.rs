@@ -320,7 +320,12 @@ fn xml_value(xml: &str, tag: &str, attribute: Option<&str>) -> Option<String> {
     if tail[..end].ends_with('/') {
         return Some(String::new());
     }
-    Some(tail[end + 1..].split(&format!("</{tag}>")).next()?.to_owned())
+    Some(
+        tail[end + 1..]
+            .split(&format!("</{tag}>"))
+            .next()?
+            .to_owned(),
+    )
 }
 
 /// Reads `<Data Name='name'>value</Data>` from the event's `EventData`, quote style agnostic.
@@ -698,8 +703,14 @@ mod tests {
             xml_value(SAMPLE, "TimeCreated", Some("SystemTime")).as_deref(),
             Some("2026-12-17T11:27:41.1234567Z")
         );
-        assert_eq!(xml_value(SAMPLE, "EventRecordID", None).as_deref(), Some("2688"));
-        assert_eq!(data_value(SAMPLE, "TargetUserName").as_deref(), Some("teste"));
+        assert_eq!(
+            xml_value(SAMPLE, "EventRecordID", None).as_deref(),
+            Some("2688")
+        );
+        assert_eq!(
+            data_value(SAMPLE, "TargetUserName").as_deref(),
+            Some("teste")
+        );
         assert_eq!(xml_value(SAMPLE, "Missing", None), None);
     }
 
