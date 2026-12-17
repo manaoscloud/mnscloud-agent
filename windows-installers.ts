@@ -196,16 +196,26 @@ async function probeWithRetries(deps: FirewallSafeguardDeps): Promise<boolean> {
   return false;
 }
 
+export const FIREWALL_PROBE_FAILED =
+  "The Agent could not reach the platform after the firewall change";
+
+function rollbackReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.trim().slice(-500) || "The firewall change failed";
+}
+
 export async function runFirewallSafeguard(deps: FirewallSafeguardDeps): Promise<
-  { outcome: "changed" | "rolled_back" }
+  { outcome: "changed" | "rolled_back"; reason?: string }
 > {
   const snapshot = await deps.snapshot();
   await deps.ensureManagementRules();
+  let reason = FIREWALL_PROBE_FAILED;
   try {
     await deps.change();
     if (await probeWithRetries(deps)) return { outcome: "changed" };
-  } catch {
-    // Restore below; the caller receives a stable rollback outcome.
+  } catch (error) {
+    // Restore below; the caller receives a stable rollback outcome and the cause.
+    reason = rollbackReason(error);
   }
   let rollbackError: unknown = null;
   try {
@@ -218,6 +228,6 @@ export async function runFirewallSafeguard(deps: FirewallSafeguardDeps): Promise
   } catch (error) {
     rollbackError ??= error;
   }
-  if (rollbackError) throw new Error("Firewall rollback failed");
-  return { outcome: "rolled_back" };
+  if (rollbackError) throw new Error(`Firewall rollback failed after: ${reason}`);
+  return { outcome: "rolled_back", reason };
 }
