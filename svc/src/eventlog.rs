@@ -47,6 +47,7 @@ pub struct ChannelResult {
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct Event {
+    pub channel: &'static str,
     #[serde(rename = "recordId")]
     pub record_id: u64,
     pub provider: String,
@@ -280,6 +281,66 @@ pub fn process_records(
     result
 }
 
+/// Finds the start of `<tag` followed by a delimiter, so `<Level` never matches `<Levels`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn find_tag(xml: &str, tag: &str) -> Option<usize> {
+    let open = format!("<{tag}");
+    let mut from = 0;
+    while let Some(found) = xml[from..].find(&open) {
+        let start = from + found;
+        match xml[start + open.len()..].chars().next() {
+            Some(' ' | '>' | '/' | '\t' | '\r' | '\n') => return Some(start),
+            _ => from = start + open.len(),
+        }
+    }
+    None
+}
+
+/// Reads an attribute value written with single quotes (as `EvtRender` emits) or double quotes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn attribute_value(element: &str, attribute: &str) -> Option<String> {
+    for quote in ['\'', '"'] {
+        let marker = format!(" {attribute}={quote}");
+        if let Some(offset) = element.find(&marker) {
+            let rest = &element[offset + marker.len()..];
+            return Some(rest[..rest.find(quote)?].to_owned());
+        }
+    }
+    None
+}
+
+/// Reads the text of `<tag>` or one attribute of its start tag from rendered event XML.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn xml_value(xml: &str, tag: &str, attribute: Option<&str>) -> Option<String> {
+    let tail = &xml[find_tag(xml, tag)?..];
+    let end = tail.find('>')?;
+    if let Some(attribute) = attribute {
+        return attribute_value(&tail[..end], attribute);
+    }
+    if tail[..end].ends_with('/') {
+        return Some(String::new());
+    }
+    Some(
+        tail[end + 1..]
+            .split(&format!("</{tag}>"))
+            .next()?
+            .to_owned(),
+    )
+}
+
+/// Reads `<Data Name='name'>value</Data>` from the event's `EventData`, quote style agnostic.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn data_value(xml: &str, name: &str) -> Option<String> {
+    for quote in ['\'', '"'] {
+        let marker = format!("<Data Name={quote}{name}{quote}>");
+        if let Some(found) = xml.find(&marker) {
+            let start = found + marker.len();
+            return Some(xml[start..].split("</Data>").next()?.to_owned());
+        }
+    }
+    None
+}
+
 #[cfg(not(windows))]
 pub fn collect(params: &Value) -> Result<String, String> {
     let _ = validate(params)?;
@@ -373,22 +434,6 @@ mod windows_collector {
             .collect::<Vec<_>>();
         String::from_utf16(&values).ok()
     }
-    fn xml_value(xml: &str, tag: &str, attribute: Option<&str>) -> Option<String> {
-        let start = xml.find(&format!("<{tag}"))?;
-        let tail = &xml[start..];
-        if let Some(attribute) = attribute {
-            let marker = format!("{attribute}=\"");
-            let offset = tail.find(&marker)? + marker.len();
-            return Some(tail[offset..].split('\"').next()?.to_owned());
-        }
-        let open = tail.find('>')? + 1;
-        Some(tail[open..].split(&format!("</{tag}>")).next()?.to_owned())
-    }
-    fn data_value(xml: &str, name: &str) -> Option<String> {
-        let marker = format!("<Data Name=\"{name}\">");
-        let start = xml.find(&marker)? + marker.len();
-        Some(xml[start..].split("</Data>").next()?.to_owned())
-    }
     fn event_data_text(xml: &str) -> String {
         let body = xml
             .split("<EventData>")
@@ -466,6 +511,7 @@ mod windows_collector {
         Some(PolicyRecord {
             bookmark: String::new(),
             event: Some(Event {
+                channel,
                 record_id,
                 provider,
                 event_id: id,
@@ -633,6 +679,7 @@ mod tests {
     use super::*;
     fn event(id: u64) -> Event {
         Event {
+            channel: "System",
             record_id: id,
             provider: "p".into(),
             event_id: 41,
@@ -640,6 +687,47 @@ mod tests {
             occurred_at: "2026-01-01T00:00:00Z".into(),
             message: "m".into(),
         }
+    }
+
+    const SAMPLE: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='MNSCloudTesteDev'/><EventID Qualifiers='0'>1000</EventID><Level>2</Level><TimeCreated SystemTime='2026-12-17T11:27:41.1234567Z'/><EventRecordID>2688</EventRecordID></System><EventData><Data Name='SubjectUserName'>-</Data><Data Name='TargetUserName'>teste</Data></EventData></Event>";
+
+    #[test]
+    fn parses_single_quoted_event_xml() {
+        assert_eq!(
+            xml_value(SAMPLE, "Provider", Some("Name")).as_deref(),
+            Some("MNSCloudTesteDev")
+        );
+        assert_eq!(xml_value(SAMPLE, "EventID", None).as_deref(), Some("1000"));
+        assert_eq!(xml_value(SAMPLE, "Level", None).as_deref(), Some("2"));
+        assert_eq!(
+            xml_value(SAMPLE, "TimeCreated", Some("SystemTime")).as_deref(),
+            Some("2026-12-17T11:27:41.1234567Z")
+        );
+        assert_eq!(
+            xml_value(SAMPLE, "EventRecordID", None).as_deref(),
+            Some("2688")
+        );
+        assert_eq!(
+            data_value(SAMPLE, "TargetUserName").as_deref(),
+            Some("teste")
+        );
+        assert_eq!(xml_value(SAMPLE, "Missing", None), None);
+    }
+
+    #[test]
+    fn parses_double_quoted_event_xml() {
+        let xml = r#"<System><Provider Name="Service Control Manager"/><Data Name="TargetUserName">x</Data></System>"#;
+        assert_eq!(
+            xml_value(xml, "Provider", Some("Name")).as_deref(),
+            Some("Service Control Manager")
+        );
+        assert_eq!(data_value(xml, "TargetUserName").as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn serializes_event_channel() {
+        let value = serde_json::to_value(event(1)).unwrap();
+        assert_eq!(value["channel"], "System");
     }
 
     #[test]
