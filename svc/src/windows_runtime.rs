@@ -1070,7 +1070,7 @@ fn process_security_request(id: &str, params: &Value, request_id: &str) -> PipeR
             params,
         ),
         "firewall.ensure-management-rules" => fixed_firewall_script(
-            "$ports = @(3389,5985,5986,22); $listening = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalPort -Unique; $rules = @(Get-NetFirewallRule -DisplayGroup 'MNSCloud management' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }); foreach ($port in $ports) { $covered = $false; foreach ($rule in $rules) { $filters = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue); if ($filters | Where-Object { \"$($_.LocalPort)\" -eq \"$port\" }) { $covered = $true; break } }; if ($listening -contains $port -and -not $covered) { New-NetFirewallRule -DisplayGroup 'MNSCloud management' -DisplayName ('MNSCloud management ' + $port) -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile Any | Out-Null } }; 'ok'",
+            "$ports = @(3389,5985,5986,22); $listening = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalPort -Unique; $rules = @(Get-NetFirewallRule -DisplayGroup 'MNSCloud management' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }); foreach ($port in $ports) { $covered = $false; foreach ($rule in $rules) { $filters = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue); if ($filters | Where-Object { \"$($_.LocalPort)\" -eq \"$port\" }) { $covered = $true; break } }; if ($listening -contains $port -and -not $covered) { New-NetFirewallRule -Group 'MNSCloud management' -DisplayName ('MNSCloud management ' + $port) -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile Any | Out-Null } }; 'ok'",
             params,
         ),
         "firewall.restore" => fixed_firewall_script(
@@ -1081,7 +1081,7 @@ fn process_security_request(id: &str, params: &Value, request_id: &str) -> PipeR
             "$services = @(Get-Service | Where-Object { $_.Name -in @('cs-windows-firewall-bouncer','crowdsec-windows-firewall-bouncer') -or $_.DisplayName -eq 'CrowdSec Windows Firewall Bouncer' }); foreach ($service in $services) { Stop-Service -InputObject $service -Force; $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }; 'ok'",
             params,
         ),
-        _ => Err("unknown security helper command"),
+        _ => Err("unknown security helper command".to_string()),
     };
     match result {
         Ok((stdout, stderr)) => PipeResponse {
@@ -1096,7 +1096,7 @@ fn process_security_request(id: &str, params: &Value, request_id: &str) -> PipeR
             request_id: request_id.into(),
             code: 2,
             stdout: String::new(),
-            stderr: message.into(),
+            stderr: message,
         },
     }
 }
@@ -1199,9 +1199,9 @@ fn hash_file<D: Digest + Default>(path: &Path) -> Result<String, &'static str> {
     Ok(hex)
 }
 
-fn fixed_firewall_script(script: &str, params: &Value) -> Result<(String, String), &'static str> {
+fn fixed_firewall_script(script: &str, params: &Value) -> Result<(String, String), String> {
     if !params.is_object() {
-        return Err("params must be object");
+        return Err("params must be object".to_string());
     }
     // Non-terminating cmdlet errors must fail the command so callers never report a rollback
     // that did not happen.
@@ -1210,11 +1210,30 @@ fn fixed_firewall_script(script: &str, params: &Value) -> Result<(String, String
         .args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()])
         .env("MNSCLOUD_HELPER_PARAMS", params.to_string())
         .output()
-        .map_err(|_| "firewall command could not start")?;
+        .map_err(|_| "firewall command could not start".to_string())?;
     if !output.status.success() {
-        return Err("firewall command failed");
+        return Err(firewall_failure(&output.stderr));
     }
     Ok((bounded(output.stdout), bounded(output.stderr)))
+}
+
+/// The PowerShell error tail, so a failed safeguard step says which cmdlet failed.
+fn firewall_failure(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let text = text.trim();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(1000)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if tail.is_empty() {
+        "firewall command failed".to_string()
+    } else {
+        format!("firewall command failed: {tail}")
+    }
 }
 
 fn execute_script(
