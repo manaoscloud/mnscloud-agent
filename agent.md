@@ -565,14 +565,23 @@ Implemented Windows cyber security behavior:
 
 - `cyber.security.status`: reports Windows Firewall, CrowdSec service, CrowdSec Windows Firewall
   bouncer, OS, host IP, alerts, and decisions.
-- `cyber.security.install`: installs CrowdSec and the Windows Firewall bouncer through Chocolatey,
-  enables Windows Firewall profiles, starts CrowdSec services, and installs the
-  `crowdsecurity/windows` collection by default.
+- `cyber.security.install`: downloads the pinned official CrowdSec 1.8.3 MSI, Windows Firewall
+  bouncer 0.0.6 MSI, and .NET Runtime 10.0.16 win-x64 installer when needed, verifies hashes and
+  sizes, enables Windows Firewall profiles, starts CrowdSec services, and installs the
+  `crowdsecurity/windows` collection by default. Chocolatey is not used.
+
+The pinned SHA-256 values are `decc7a065720934de3c27ae795b52cfe055ba37a637892d8f07a799284c5e374` for
+CrowdSec and `7e5696a6d6d1ec1e33ed953b809792f5d46ea0785a8ea8cb04afccc36fbcb3cd` for the bouncer. The
+.NET installer uses SHA-512
+`dd733763df4cbcf638d7ab5abc36f401823b0e7d00d29debaab2317955b3e1c80eec85cf8cad40924212c104908dfaaa2b7c714615985180aaca6d6c791d7890`.
+
 - `cyber.security.profile.apply`: installs configured CrowdSec collections and restarts CrowdSec
   services.
 
-The Windows install job requires Chocolatey. If Chocolatey is not installed, the job must either
-install it beforehand or set `installChocolatey=true` in the job payload.
+Before enabling firewall protection, the Agent snapshots profile states and creates missing inbound
+allow rules only for listening RDP, WinRM, and SSH management ports in the `MNSCloud management`
+group. It probes the API within 120 seconds after the change; a failed probe restores the snapshot,
+stops the bouncer, and reports `rolled_back`.
 
 Reference:
 

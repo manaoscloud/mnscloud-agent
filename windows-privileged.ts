@@ -12,6 +12,11 @@ export type WindowsPrivilegedId =
   | "crowdsec-services-restart"
   | "crowdsec-events-alerts"
   | "crowdsec-events-decisions"
+  | "package.install"
+  | "firewall.snapshot"
+  | "firewall.ensure-management-rules"
+  | "firewall.restore"
+  | "firewall.stop-bouncer"
   | "windows-reboot";
 
 type ParamRule = { type: "string" | "string[]" | "boolean" | "integer"; enum?: string[] };
@@ -98,6 +103,44 @@ export function validateWindowsPrivilegedRequest(id: string, params: unknown): M
       sha256: "",
       params: {},
     };
+  }
+  if (id === "package.install") {
+    if (!params || typeof params !== "object" || Array.isArray(params)) {
+      throw new Error("Invalid parameters for package.install");
+    }
+    const value = params as Record<string, unknown>;
+    if (Object.keys(value).sort((a, b) => a.localeCompare(b)).join(",") !== "id,path") {
+      throw new Error("Unexpected parameters for package.install");
+    }
+    if (
+      !new Set(["crowdsec", "crowdsec-firewall-bouncer", "dotnet-runtime-10"]).has(
+        value.id as string,
+      )
+    ) {
+      throw new Error("Invalid package id");
+    }
+    if (typeof value.path !== "string" || !/^[a-z]:\\[^\0]{1,500}\.(msi|exe)$/i.test(value.path)) {
+      throw new Error("Invalid package path");
+    }
+    return { id: id as WindowsPrivilegedId, file: "", sha256: "", params: {} };
+  }
+  if (
+    id === "firewall.snapshot" || id === "firewall.ensure-management-rules" ||
+    id === "firewall.stop-bouncer"
+  ) {
+    if (params && typeof params === "object" && Object.keys(params as object).length === 0) {
+      return { id: id as WindowsPrivilegedId, file: "", sha256: "", params: {} };
+    }
+    throw new Error(`Invalid parameters for ${id}`);
+  }
+  if (id === "firewall.restore") {
+    if (
+      params && typeof params === "object" && !Array.isArray(params) &&
+      typeof (params as Record<string, unknown>).snapshot === "string"
+    ) {
+      return { id: id as WindowsPrivilegedId, file: "", sha256: "", params: {} };
+    }
+    throw new Error("Invalid parameters for firewall.restore");
   }
   const entry = entries().get(id as WindowsPrivilegedId);
   if (!entry) throw new Error(`Unknown Windows privileged script: ${id}`);

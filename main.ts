@@ -183,6 +183,7 @@ import {
   runWindowsPrivileged,
   runWindowsUpdateApply,
 } from "./windows-privileged.ts";
+import { installWindowsPackages, runFirewallSafeguard } from "./windows-installers.ts";
 import { enrollWindowsAgent } from "./windows-enroll.ts";
 import { downloadWindowsUpdate } from "./windows-update.ts";
 import {
@@ -6395,6 +6396,8 @@ function restartCrowdSecCommand() {
 async function installCyberSecurityStack(
   config: AgentConfig,
   payload: Record<string, unknown> | null | undefined,
+  agentUUID: string,
+  agentToken: string,
   progress: (
     step: string,
     percent: number,
@@ -6403,7 +6406,13 @@ async function installCyberSecurityStack(
   ) => Promise<void>,
 ) {
   if (IS_WINDOWS) {
-    return await installWindowsCyberSecurityStack(config, payload, progress);
+    return await installWindowsCyberSecurityStack(
+      config,
+      payload,
+      agentUUID,
+      agentToken,
+      progress,
+    );
   }
 
   assertCapability(config, "linux.package.install");
@@ -6687,6 +6696,8 @@ async function runPowerShellInstallStep(
 async function installWindowsCyberSecurityStack(
   config: AgentConfig,
   payload: Record<string, unknown> | null | undefined,
+  agentUUID: string,
+  agentToken: string,
   progress: (
     step: string,
     percent: number,
@@ -6738,24 +6749,39 @@ async function installWindowsCyberSecurityStack(
     5,
     "Validating Windows host.",
   );
-  steps.push(
-    await runStep(
-      35,
-      "Install CrowdSec Security Engine",
-      "choco install crowdsec -y --no-progress",
-      false,
-      300_000,
-    ),
+  await progress(
+    "Install pinned Windows packages",
+    35,
+    "Downloading and verifying official installers.",
   );
-  steps.push(
-    await runStep(
-      55,
-      "Install CrowdSec Windows Firewall bouncer",
-      "choco install crowdsec-windows-firewall-bouncer -y --no-progress",
-      false,
-      300_000,
-    ),
-  );
+  const packageResult = await installWindowsPackages({
+    fetch,
+    stateDir: `${PROGRAM_DATA}\\MNSCloud\\Agent\\installers`,
+    fileSystem: {
+      mkdir: async (path) => await Deno.mkdir(path, { recursive: true }),
+      write: async (path, data) => await Deno.writeFile(path, data),
+      remove: async (path) => await Deno.remove(path),
+    },
+    dotnetRuntimePresent: async () =>
+      /Microsoft\.NETCore\.App\s+10\./i.test(await commandText("dotnet --list-runtimes", "")),
+    installerPresent: async (id) => {
+      if (id === "crowdsec") return /1\.8\.3/.test(await commandText("crowdsec -version", ""));
+      if (id === "crowdsec-firewall-bouncer") {
+        return /0\.0\.6/.test(await commandText("cs-windows-firewall-bouncer --version", ""));
+      }
+      return false;
+    },
+    helper: async (id, path) => {
+      const result = await runWindowsPrivileged("package.install", { id, path }, 600_000);
+      return result;
+    },
+  });
+  steps.push({
+    label: "Install pinned Windows packages",
+    code: 0,
+    stdout: JSON.stringify(packageResult),
+    stderr: "",
+  });
   for (const collection of collections) {
     steps.push(
       await runStep(
@@ -6769,24 +6795,66 @@ async function installWindowsCyberSecurityStack(
       ),
     );
   }
-  steps.push(
-    await runStep(
-      90,
-      "Enable Windows Firewall profiles",
-      "Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True",
-      false,
-      60_000,
-    ),
-  );
-  steps.push(
-    await runStep(
-      95,
-      "Start CrowdSec services",
-      "$services = @('crowdsec','cs-windows-firewall-bouncer','crowdsec-windows-firewall-bouncer'); foreach ($name in $services) { $svc = Get-Service -Name $name -ErrorAction SilentlyContinue; if ($svc) { Set-Service -Name $svc.Name -StartupType Automatic; Start-Service -Name $svc.Name -ErrorAction SilentlyContinue } }",
-      false,
-      90_000,
-    ),
-  );
+  await progress("Protect Windows management access", 90, "Applying the firewall safeguard.");
+  const safeguard = await runFirewallSafeguard({
+    snapshot: async () => {
+      const result = await runWindowsPrivileged("firewall.snapshot", {}, 30_000);
+      if (result.code !== 0) {
+        throw new Error(result.stderr || "Could not snapshot Windows Firewall state");
+      }
+      return result.stdout;
+    },
+    ensureManagementRules: async () => {
+      const result = await runWindowsPrivileged("firewall.ensure-management-rules", {}, 60_000);
+      if (result.code !== 0) {
+        throw new Error(result.stderr || "Could not protect management listeners");
+      }
+    },
+    change: async () => {
+      const firewall = await runWindowsPrivileged(
+        "crowdsec-firewall-enable",
+        { confirm: true },
+        60_000,
+      );
+      if (firewall.code !== 0) {
+        throw new Error(firewall.stderr || "Could not enable Windows Firewall");
+      }
+      const services = await runWindowsPrivileged(
+        "crowdsec-services-start",
+        { confirm: true },
+        90_000,
+      );
+      if (services.code !== 0) {
+        throw new Error(services.stderr || "Could not start CrowdSec services");
+      }
+    },
+    probe: async () => {
+      try {
+        await performHeartbeat(config, agentUUID, agentToken);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    restore: async (snapshot) => {
+      const result = await runWindowsPrivileged("firewall.restore", { snapshot }, 60_000);
+      if (result.code !== 0) {
+        throw new Error(result.stderr || "Could not restore Windows Firewall state");
+      }
+    },
+    stopBouncer: async () => {
+      const result = await runWindowsPrivileged("firewall.stop-bouncer", {}, 60_000);
+      if (result.code !== 0) {
+        throw new Error(result.stderr || "Could not stop the Windows Firewall bouncer");
+      }
+    },
+  });
+  steps.push({
+    label: "Firewall safeguard",
+    code: safeguard.outcome === "changed" ? 0 : 1,
+    stdout: safeguard.outcome,
+    stderr: "",
+  });
 
   await progress(
     "Collect protection status",
@@ -6798,6 +6866,8 @@ async function installWindowsCyberSecurityStack(
     ...status,
     installedPackages: ["crowdsec", "crowdsec-windows-firewall-bouncer"],
     installedCollections: collections,
+    outcome: safeguard.outcome,
+    rebootRequired: packageResult.rebootRequired,
     steps,
   };
 }
@@ -7239,7 +7309,6 @@ async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
   const cscli = await commandAvailable("cscli");
   const bouncer = await commandAvailable("cs-windows-firewall-bouncer") ??
     await commandAvailable("crowdsec-windows-firewall-bouncer");
-  const choco = await commandAvailable("choco");
 
   const hostname = await commandText("[System.Net.Dns]::GetHostName()");
   const osName = await commandText(
@@ -7293,7 +7362,7 @@ async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
     protectionStatus,
     crowdsecAlerts: securityEvents.alerts,
     crowdsecDecisions: securityEvents.decisions,
-    binaries: { crowdsec, cscli, bouncer, choco },
+    binaries: { crowdsec, cscli, bouncer },
     firewallProfiles: firewallProfiles.stdout,
   };
 }
@@ -7713,6 +7782,8 @@ async function executeCyberSecurityJob(
       const result = await installCyberSecurityStack(
         config,
         job.payload,
+        agentUUID,
+        agentToken,
         (step, percent, message, extra = {}) =>
           reportJobProgress(
             config,
