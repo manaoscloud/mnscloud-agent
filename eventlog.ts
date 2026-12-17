@@ -36,6 +36,7 @@ type EventLogDeps = {
   readText?: (path: string) => Promise<string>;
   writeText?: (path: string, text: string) => Promise<void>;
   rename?: (from: string, to: string) => Promise<void>;
+  remove?: (path: string) => Promise<void>;
   log?: (level: "debug" | "warn", message: string, extra?: unknown) => void;
 };
 
@@ -58,7 +59,9 @@ function validBookmarks(value: unknown): value is EventLogBookmarks {
 export function parseEventLogState(text: string): EventLogBookmarks {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
-    return validBookmarks(parsed?.bookmarks) ? parsed.bookmarks : { ...EMPTY_BOOKMARKS };
+    return parsed?.v === 1 && validBookmarks(parsed.bookmarks)
+      ? parsed.bookmarks
+      : { ...EMPTY_BOOKMARKS };
   } catch {
     return { ...EMPTY_BOOKMARKS };
   }
@@ -85,8 +88,39 @@ function parseCollection(result: HelperResult): EventLogCollection {
   ) {
     throw new Error("Invalid Windows Event Log helper response");
   }
+  for (const channel of value.channels) {
+    if (
+      !channel || typeof channel !== "object" ||
+      !["System", "Application", "Security"].includes(channel.channel) ||
+      typeof channel.bookmark !== "string" || channel.bookmark.length > 4096 ||
+      !["ok", "unavailable", "reset"].includes(channel.status) ||
+      !Array.isArray(channel.events)
+    ) {
+      throw new Error("Invalid Windows Event Log channel response");
+    }
+    if (channel.channel === "Security") continue;
+    for (const event of channel.events) {
+      if (
+        !event || typeof event !== "object" || event.channel !== channel.channel ||
+        !Number.isInteger(event.recordId) || event.recordId < 0 ||
+        !Number.isInteger(event.eventId) || event.eventId < 0 ||
+        typeof event.provider !== "string" || event.provider.length > 190 ||
+        !["critical", "error", "warning", "information"].includes(event.level) ||
+        typeof event.occurredAt !== "string" || typeof event.message !== "string" ||
+        event.message.length > 2048
+      ) {
+        throw new Error("Invalid Windows Event Log event response");
+      }
+    }
+  }
   const failed = value.failedLogons;
-  if (!failed || !Number.isInteger(failed.count) || !Array.isArray(failed.accounts)) {
+  if (
+    !failed || !Number.isInteger(failed.count) || failed.count < 0 || failed.count > 10000 ||
+    (failed.firstAt !== null && typeof failed.firstAt !== "string") ||
+    (failed.lastAt !== null && typeof failed.lastAt !== "string") ||
+    !Array.isArray(failed.accounts) || failed.accounts.length > 5 ||
+    !failed.accounts.every((account) => typeof account === "string" && account.length <= 64)
+  ) {
     throw new Error("Invalid Windows failed logon response");
   }
   return value;
@@ -95,9 +129,15 @@ function parseCollection(result: HelperResult): EventLogCollection {
 async function saveState(path: string, bookmarks: EventLogBookmarks, deps: EventLogDeps) {
   const write = deps.writeText ?? ((target, text) => Deno.writeTextFile(target, text));
   const rename = deps.rename ?? ((from, to) => Deno.rename(from, to));
-  const temporary = `${path}.tmp`;
-  await write(temporary, JSON.stringify({ v: 1, bookmarks }) + "\n");
-  await rename(temporary, path);
+  const remove = deps.remove ?? ((target) => Deno.remove(target));
+  const temporary = `${path}.${crypto.randomUUID()}.tmp`;
+  try {
+    await write(temporary, JSON.stringify({ v: 1, bookmarks }) + "\n");
+    await rename(temporary, path);
+  } catch (error) {
+    await remove(temporary).catch(() => {});
+    throw error;
+  }
 }
 
 export async function runEventLogCycle(
@@ -108,7 +148,10 @@ export async function runEventLogCycle(
   const read = deps.readText ?? ((path) => Deno.readTextFile(path));
   const previous = parseEventLogState(await read(statePath).catch(() => ""));
   const collection = parseCollection(await deps.collect(previous, maxEvents));
-  const events = collection.channels.flatMap((channel) => channel.events).slice(0, 100);
+  const events = collection.channels
+    .filter((channel) => channel.channel === "System" || channel.channel === "Application")
+    .flatMap((channel) => channel.events)
+    .slice(0, 100);
   const hasFailedLogons = collection.failedLogons.count > 0;
   const next = returnedBookmarks(collection, previous);
   if (!events.length && !hasFailedLogons) {

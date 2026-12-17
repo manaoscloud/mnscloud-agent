@@ -148,3 +148,84 @@ Deno.test("empty collection skips upload and persists reset bookmarks", async ()
   const { posted, saved } = await withState(JSON.stringify({ v: 1, bookmarks }));
   if (posted !== 0 || !saved) throw new Error("empty collection was not persisted without upload");
 });
+
+Deno.test("state requires version one", () => {
+  const unsupported = JSON.stringify({ v: 2, bookmarks: { ...bookmarks, System: "old" } });
+  if (parseEventLogState(unsupported).System !== null) {
+    throw new Error("unsupported state version was accepted");
+  }
+});
+
+Deno.test("Security channel events are never forwarded", async () => {
+  const path = await Deno.makeTempFile();
+  await Deno.writeTextFile(path, JSON.stringify({ v: 1, bookmarks }));
+  let sent: Record<string, unknown> | undefined;
+  await runEventLogCycle(path, {
+    collect: () =>
+      Promise.resolve({
+        code: 0,
+        stdout: JSON.stringify({
+          ...collection("system-bookmark"),
+          channels: [{
+            channel: "Security",
+            bookmark: "security-bookmark",
+            status: "ok",
+            events: [{ channel: "Security", recordId: 1, eventId: 4625 }],
+          }],
+          failedLogons: { count: 1, firstAt: null, lastAt: null, accounts: [] },
+        }),
+        stderr: "",
+      }),
+    request: (body) => {
+      sent = body;
+      return Promise.resolve(new Response(null, { status: 200 }));
+    },
+    writeText: () => Promise.resolve(),
+    rename: () => Promise.resolve(),
+  });
+  if (!sent || sent.events && (sent.events as unknown[]).length !== 0) {
+    throw new Error("Security event was forwarded");
+  }
+});
+
+Deno.test("state saves use unique temporary names and clean up failed replacements", async () => {
+  const path = "eventlog-state.json";
+  const temporaryNames: string[] = [];
+  const removed: string[] = [];
+  let renameCount = 0;
+  const deps = {
+    collect: () =>
+      Promise.resolve({
+        code: 0,
+        stdout: JSON.stringify(collection("bookmark")),
+        stderr: "",
+      }),
+    request: () => Promise.resolve(new Response(null, { status: 200 })),
+    readText: () => Promise.resolve(JSON.stringify({ v: 1, bookmarks })),
+    writeText: (file: string) => {
+      temporaryNames.push(file);
+      return Promise.resolve();
+    },
+    rename: (from: string) => {
+      renameCount++;
+      if (renameCount === 2) throw new Error("replacement failed");
+      if (from === path) throw new Error("destination used as temporary");
+      return Promise.resolve();
+    },
+    remove: (file: string) => {
+      removed.push(file);
+      return Promise.resolve();
+    },
+  };
+  await runEventLogCycle(path, deps);
+  try {
+    await runEventLogCycle(path, deps);
+    throw new Error("failed replacement unexpectedly succeeded");
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "replacement failed") throw error;
+  }
+  if (temporaryNames.length !== 2 || temporaryNames[0] === temporaryNames[1]) {
+    throw new Error("state saves reused a temporary name");
+  }
+  if (removed[0] !== temporaryNames[1]) throw new Error("failed temporary file was not cleaned up");
+});
