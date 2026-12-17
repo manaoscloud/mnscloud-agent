@@ -72,6 +72,9 @@ use windows_service::service_dispatcher;
 const AGENT_SERVICE: &str = "MNSCloudAgent";
 const HELPER_SERVICE: &str = "MNSCloudAgentHelper";
 const CONFIG: &str = r"C:\ProgramData\MNSCloud\Agent\agent.conf";
+/// Windows fetches missing roots on demand only for SChannel callers; rustls reads the store as
+/// it is, so a fresh server may lack the root of a public download host. Mozilla roots fill that gap.
+const DENO_TLS_CA_STORE: &str = "system,mozilla";
 const PIPE: &str = r"\\.\pipe\mnscloud-agent-helper";
 const UPDATE_ROOT: &str = r"C:\ProgramData\MNSCloud\Agent\updates";
 const INSTALL_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Install";
@@ -592,7 +595,7 @@ fn agent_loop(stopped: &Mutex<bool>) {
         let mut command = Command::new(&child_path);
         command
             .env("MNSCLOUD_AGENT_CONFIG", CONFIG)
-            .env("DENO_TLS_CA_STORE", "system")
+            .env("DENO_TLS_CA_STORE", DENO_TLS_CA_STORE)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log2));
