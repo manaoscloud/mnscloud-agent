@@ -417,6 +417,7 @@ pub fn accepts_signature(result: &AuthenticodeResult, policy: &SignaturePolicy) 
 }
 
 pub mod host_metrics;
+pub mod eventlog;
 #[cfg(windows)]
 pub mod windows_runtime;
 
