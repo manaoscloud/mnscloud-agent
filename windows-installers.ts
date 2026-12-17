@@ -178,7 +178,23 @@ export type FirewallSafeguardDeps = {
   probe: () => Promise<boolean>;
   restore: (snapshot: string) => Promise<void>;
   stopBouncer: () => Promise<void>;
+  /** Waits between probe attempts; injected by tests. */
+  sleep?: (milliseconds: number) => Promise<void>;
 };
+
+/** One lost heartbeat is not lost access: the probe tries again before the rollback. */
+export const FIREWALL_PROBE_ATTEMPTS = 3;
+export const FIREWALL_PROBE_DELAY_MS = 10_000;
+
+async function probeWithRetries(deps: FirewallSafeguardDeps): Promise<boolean> {
+  const sleep = deps.sleep ??
+    ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
+  for (let attempt = 1; attempt <= FIREWALL_PROBE_ATTEMPTS; attempt++) {
+    if (await deps.probe()) return true;
+    if (attempt < FIREWALL_PROBE_ATTEMPTS) await sleep(FIREWALL_PROBE_DELAY_MS);
+  }
+  return false;
+}
 
 export async function runFirewallSafeguard(deps: FirewallSafeguardDeps): Promise<
   { outcome: "changed" | "rolled_back" }
@@ -187,7 +203,7 @@ export async function runFirewallSafeguard(deps: FirewallSafeguardDeps): Promise
   await deps.ensureManagementRules();
   try {
     await deps.change();
-    if (await deps.probe()) return { outcome: "changed" };
+    if (await probeWithRetries(deps)) return { outcome: "changed" };
   } catch {
     // Restore below; the caller receives a stable rollback outcome.
   }

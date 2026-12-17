@@ -77,6 +77,7 @@ Deno.test("firewall safeguard restores and stops the bouncer after a failed prob
       return Promise.resolve();
     },
     probe: () => Promise.resolve(false),
+    sleep: () => Promise.resolve(),
     restore: () => {
       events.push("restore");
       return Promise.resolve();
@@ -99,6 +100,7 @@ Deno.test("firewall safeguard does not report rollback when recovery fails", asy
       ensureManagementRules: () => Promise.resolve(),
       change: () => Promise.resolve(),
       probe: () => Promise.resolve(false),
+      sleep: () => Promise.resolve(),
       restore: () => Promise.reject(new Error("restore failed")),
       stopBouncer: () => {
         stopped = true;
@@ -129,4 +131,30 @@ Deno.test("windowsCollectionFromScript reads quoted and bare collection names", 
       "crowdsecurity/iis",
   );
   assert(windowsCollectionFromScript("Start-Service crowdsec") === null);
+});
+
+Deno.test("firewall safeguard retries the probe before rolling back", async () => {
+  const events: string[] = [];
+  let probes = 0;
+  const result = await runFirewallSafeguard({
+    snapshot: () => Promise.resolve("snapshot"),
+    ensureManagementRules: () => Promise.resolve(),
+    change: () => Promise.resolve(),
+    probe: () => Promise.resolve(++probes === 3),
+    restore: () => {
+      events.push("restore");
+      return Promise.resolve();
+    },
+    stopBouncer: () => {
+      events.push("stop");
+      return Promise.resolve();
+    },
+    sleep: (milliseconds) => {
+      events.push(`sleep:${milliseconds}`);
+      return Promise.resolve();
+    },
+  });
+  assert(result.outcome === "changed");
+  assert(probes === 3);
+  assert(events.join(",") === "sleep:10000,sleep:10000");
 });
