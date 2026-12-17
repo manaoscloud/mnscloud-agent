@@ -1,5 +1,4 @@
-//! Bounded Windows Event Log collection.  The policy in this file is portable so it can be
-//! tested without a Windows host; only the wevtapi adapter is conditional.
+//! Bounded Windows Event Log collection. Policy is portable; wevtapi is Windows-only.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,7 +16,6 @@ pub struct Request {
     #[serde(rename = "maxEvents")]
     pub max_events: Option<u16>,
 }
-
 #[derive(Debug, Deserialize)]
 pub struct Bookmarks {
     #[serde(rename = "System")]
@@ -27,7 +25,6 @@ pub struct Bookmarks {
     #[serde(rename = "Security")]
     pub security: Option<String>,
 }
-
 #[derive(Debug, Serialize)]
 pub struct Response {
     pub v: u8,
@@ -37,7 +34,6 @@ pub struct Response {
     #[serde(rename = "failedLogons")]
     pub failed_logons: FailedLogons,
 }
-
 #[derive(Debug, Serialize)]
 pub struct ChannelResult {
     pub channel: &'static str,
@@ -45,8 +41,7 @@ pub struct ChannelResult {
     pub status: &'static str,
     pub events: Vec<Event>,
 }
-
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct Event {
     #[serde(rename = "recordId")]
     pub record_id: u64,
@@ -58,8 +53,7 @@ pub struct Event {
     pub occurred_at: String,
     pub message: String,
 }
-
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
 pub struct FailedLogons {
     pub count: u32,
     #[serde(rename = "firstAt")]
@@ -80,19 +74,24 @@ pub fn validate(params: &Value) -> Result<(Request, u16), String> {
         return Err("bookmarks is required".into());
     }
     let bookmark_object = object["bookmarks"].as_object().ok_or("bookmarks must be an object")?;
-    if bookmark_object.keys().any(|key| !matches!(key.as_str(), "System" | "Application" | "Security")) {
+    if bookmark_object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "System" | "Application" | "Security"))
+    {
         return Err("bookmarks contain an unknown channel".into());
     }
     for key in ["System", "Application", "Security"] {
-        if let Some(value) = bookmark_object.get(key) && !value.is_null() && !value.is_string() {
-            return Err("bookmarks must contain strings or null".into());
+        if let Some(value) = bookmark_object.get(key) {
+            if !value.is_null() && !value.is_string() {
+                return Err("bookmarks must contain strings or null".into());
+            }
         }
     }
     if object.get("maxEvents").is_some_and(Value::is_null) {
         return Err("maxEvents must be an integer from 1 through 100".into());
     }
     for value in [&request.bookmarks.system, &request.bookmarks.application, &request.bookmarks.security] {
-        if value.as_ref().is_some_and(|v| v.chars().count() > MAX_BOOKMARK) {
+        if value.as_ref().is_some_and(|value| value.chars().count() > MAX_BOOKMARK) {
             return Err("bookmark exceeds 4096 characters".into());
         }
     }
@@ -111,7 +110,6 @@ pub fn xpath(channel: &str) -> &'static str {
         _ => "",
     }
 }
-
 pub fn is_curated(channel: &str, id: u32) -> bool {
     match channel {
         "System" => matches!(id, 41 | 6008 | 1001 | 7031 | 7034 | 7 | 11 | 51 | 153 | 55 | 98),
@@ -119,7 +117,6 @@ pub fn is_curated(channel: &str, id: u32) -> bool {
         _ => false,
     }
 }
-
 pub fn level(level: u32, event_id: u32) -> &'static str {
     match level {
         1 => "critical",
@@ -129,30 +126,27 @@ pub fn level(level: u32, event_id: u32) -> &'static str {
         _ => "information",
     }
 }
-
 pub fn sanitize(value: &str, limit: usize) -> String {
-    value.chars().filter(|c| !c.is_control()).take(limit).collect()
+    value
+        .chars()
+        .map(|character| if character.is_control() || character.is_whitespace() { ' ' } else { character })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(limit)
+        .collect()
 }
-
-pub fn sanitize_message(value: &str) -> String {
-    sanitize(value, MAX_MESSAGE)
-}
-
-pub fn sanitize_provider(value: &str) -> String {
-    sanitize(value, MAX_PROVIDER)
-}
-
+pub fn sanitize_message(value: &str) -> String { sanitize(value, MAX_MESSAGE) }
+pub fn sanitize_provider(value: &str) -> String { sanitize(value, MAX_PROVIDER) }
 pub fn bookmark_status(input: Option<&str>, parseable: bool) -> &'static str {
     if input.is_some() && parseable { "ok" } else { "reset" }
 }
-
 pub fn add_failed_logon(result: &mut FailedLogons, occurred_at: String, account: Option<&str>) {
-    if result.count < MAX_FAILED_LOGONS as u32 {
-        result.count += 1;
-    }
-    if result.first_at.is_none() {
-        result.first_at = Some(occurred_at.clone());
-    }
+    if result.count >= MAX_FAILED_LOGONS as u32 { return; }
+    result.count += 1;
+    if result.first_at.is_none() { result.first_at = Some(occurred_at.clone()); }
     result.last_at = Some(occurred_at);
     if let Some(account) = account {
         let account = sanitize(account, 64);
@@ -163,11 +157,9 @@ pub fn add_failed_logon(result: &mut FailedLogons, occurred_at: String, account:
         }
     }
 }
-
 pub fn iso_now() -> String {
     iso_seconds(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
 }
-
 pub fn iso_seconds(seconds: u64) -> String {
     let days = (seconds / 86_400) as i64;
     let rem = seconds % 86_400;
@@ -184,6 +176,44 @@ pub fn iso_seconds(seconds: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem / 60) % 60, rem % 60)
 }
 
+#[derive(Debug, Clone)]
+pub struct PolicyRecord {
+    pub bookmark: String,
+    pub event: Option<Event>,
+    pub failed_logon: Option<(String, Option<String>)>,
+}
+#[derive(Debug, Default)]
+pub struct PolicyResult {
+    pub events: Vec<Event>,
+    pub failed_logons: FailedLogons,
+    pub bookmark: String,
+    pub processed: usize,
+}
+pub fn process_records(
+    records: impl IntoIterator<Item = PolicyRecord>,
+    input_bookmark: &str,
+    max_events: usize,
+    security: bool,
+) -> PolicyResult {
+    let mut result = PolicyResult { bookmark: input_bookmark.into(), ..Default::default() };
+    for record in records {
+        if security {
+            if result.processed >= MAX_FAILED_LOGONS { break; }
+            let Some((occurred_at, account)) = record.failed_logon else { break; };
+            add_failed_logon(&mut result.failed_logons, occurred_at, account.as_deref());
+            result.bookmark = record.bookmark;
+            result.processed += 1;
+        } else {
+            if result.events.len() >= max_events { break; }
+            let Some(event) = record.event else { break; };
+            result.bookmark = record.bookmark;
+            result.events.push(event);
+            result.processed += 1;
+        }
+    }
+    result
+}
+
 #[cfg(not(windows))]
 pub fn collect(params: &Value) -> Result<String, String> {
     let _ = validate(params)?;
@@ -197,25 +227,22 @@ mod windows_collector {
     use windows::Win32::System::EventLog::{
         EvtClose, EvtCreateBookmark, EvtFormatMessage, EvtNext, EvtOpenPublisherMetadata, EvtQuery,
         EvtRender, EvtSeek, EvtUpdateBookmark, EVT_FORMAT_MESSAGE_EVENT, EVT_QUERY_CHANNEL_PATH,
-        EVT_QUERY_FORWARD_DIRECTION, EVT_RENDER_BOOKMARK, EVT_RENDER_EVENT_XML, EVT_SEEK_END,
-        EVT_SEEK_RELATIVE_TO_BOOKMARK,
+        EVT_QUERY_FORWARD_DIRECTION, EVT_QUERY_REVERSE_DIRECTION, EVT_RENDER_BOOKMARK,
+        EVT_RENDER_EVENT_XML, EVT_SEEK_RELATIVE_TO_BOOKMARK,
     };
 
-    // The native adapter intentionally keeps XML extraction small and bounded.  It does not
-    // expose raw event XML to the Agent or to the pipe response.
     pub fn collect(params: &Value) -> Result<String, String> {
         let (request, max_events) = validate(params)?;
-        let mut response = Response { v: 1, collected_at: iso_now(), channels: Vec::new(), failed_logons: FailedLogons::default() };
+        let mut response = Response { v: 1, collected_at: iso_now(), channels: Vec::new(), failed_logons: Default::default() };
         let mut remaining = max_events as usize;
         for (channel, bookmark) in [("System", request.bookmarks.system), ("Application", request.bookmarks.application), ("Security", request.bookmarks.security)] {
-            let channel_limit = if channel == "Security" { MAX_FAILED_LOGONS } else { remaining };
-            let (result, used) = collect_channel(channel, bookmark.as_deref(), channel_limit, &mut response.failed_logons)?;
+            let limit = if channel == "Security" { MAX_FAILED_LOGONS } else { remaining };
+            let (result, used) = collect_channel(channel, bookmark.as_deref(), limit, &mut response.failed_logons)?;
             remaining = remaining.saturating_sub(used);
             response.channels.push(result);
         }
         serde_json::to_string(&response).map_err(|_| "event log response serialization failed".into())
     }
-
     fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(Some(0)).collect() }
     fn render(handle: isize, flags: u32) -> Option<String> {
         let mut needed = 0_u32;
@@ -224,7 +251,9 @@ mod windows_collector {
         if needed == 0 || needed > 256 * 1024 { return None; }
         let mut buffer = vec![0_u8; needed as usize];
         unsafe { EvtRender(0, handle, flags, needed, Some(buffer.as_mut_ptr().cast()), &mut needed, &mut used).ok()?; }
-        String::from_utf16(buffer.chunks_exact(2).map(|p| u16::from_ne_bytes([p[0], p[1]])).take_while(|v| *v != 0).collect::<Vec<_>>().as_slice()).ok()
+        let units = (used as usize / 2).min(buffer.len() / 2);
+        let values = buffer[..units * 2].chunks_exact(2).map(|pair| u16::from_ne_bytes([pair[0], pair[1]])).take_while(|value| *value != 0).collect::<Vec<_>>();
+        String::from_utf16(&values).ok()
     }
     fn xml_value(xml: &str, tag: &str, attribute: Option<&str>) -> Option<String> {
         let start = xml.find(&format!("<{tag}"))?;
@@ -232,53 +261,25 @@ mod windows_collector {
         if let Some(attribute) = attribute {
             let marker = format!("{attribute}=\"");
             let offset = tail.find(&marker)? + marker.len();
-            return Some(tail[offset..].split('"').next()?.to_owned());
+            return Some(tail[offset..].split('\"').next()?.to_owned());
         }
         let open = tail.find('>')? + 1;
         Some(tail[open..].split(&format!("</{tag}>" )).next()?.to_owned())
     }
-
     fn data_value(xml: &str, name: &str) -> Option<String> {
         let marker = format!("<Data Name=\"{name}\">");
         let start = xml.find(&marker)? + marker.len();
         Some(xml[start..].split("</Data>").next()?.to_owned())
     }
-
     fn event_data_text(xml: &str) -> String {
-        let body = xml.split("<EventData>").nth(1).and_then(|v| v.split("</EventData>").next()).unwrap_or("");
+        let body = xml.split("<EventData>").nth(1).and_then(|value| value.split("</EventData>").next()).unwrap_or("");
         let mut text = String::new();
         let mut inside = false;
-        for ch in body.chars() {
-            match ch {
-                '<' => inside = true,
-                '>' => inside = false,
-                _ if !inside => { if !ch.is_control() { text.push(ch); } },
-                _ => {}
-            }
+        for character in body.chars() {
+            match character { '<' => inside = true, '>' => inside = false, _ if !inside => text.push(character), _ => {} }
         }
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
+        sanitize_message(&text)
     }
-
-    fn event_from_handle(handle: isize, channel: &'static str, failed: &mut FailedLogons) -> Option<Event> {
-        let xml = render(handle, EVT_RENDER_EVENT_XML)?;
-        let id = xml_value(&xml, "EventID", None)?.parse().ok()?;
-        let record_id = xml_value(&xml, "EventRecordID", None)?.parse().ok()?;
-        let level_number = xml_value(&xml, "Level", None).and_then(|v| v.parse().ok()).unwrap_or(4);
-        let occurred_at = xml_value(&xml, "TimeCreated", Some("SystemTime")).unwrap_or_else(iso_now);
-        let provider = sanitize_provider(&xml_value(&xml, "Provider", Some("Name")).unwrap_or_default());
-        if channel == "Security" {
-            let account = data_value(&xml, "TargetUserName");
-            if id == 4625 { add_failed_logon(failed, occurred_at, account.as_deref()); }
-            return None;
-        }
-        // EvtFormatMessage is attempted first. EventData text remains the deterministic fallback
-        // when publisher metadata is unavailable (which is common for removed providers).
-        let message = format_message(&provider, handle).unwrap_or_else(|| {
-            event_data_text(&xml)
-        });
-        Some(Event { record_id, provider, event_id: id, level: level(level_number, id), occurred_at, message: sanitize_message(&message) })
-    }
-
     fn format_message(provider: &str, event: isize) -> Option<String> {
         let provider_w = wide(provider);
         let metadata = unsafe { EvtOpenPublisherMetadata(0, PCWSTR(provider_w.as_ptr()), PCWSTR::null(), 0, 0).ok()? };
@@ -289,59 +290,91 @@ mod windows_collector {
         let mut buffer = vec![0_u16; needed as usize];
         let result = unsafe { EvtFormatMessage(metadata, event, 0, 0, None, EVT_FORMAT_MESSAGE_EVENT, needed, Some(buffer.as_mut_ptr()), &mut used).ok() };
         unsafe { let _ = EvtClose(metadata); }
-        result.map(|_| String::from_utf16_lossy(&buffer[..used.saturating_sub(1) as usize]))
+        result.map(|_| String::from_utf16_lossy(&buffer[..(used as usize).saturating_sub(1)]))
     }
-
-    fn collect_channel(channel: &'static str, input: Option<&str>, limit: usize, failed: &mut FailedLogons) -> Result<(ChannelResult, usize), String> {
-        let mut bookmark = input.unwrap_or("").to_owned();
-        let path = wide(channel);
-        let query = wide(xpath(channel));
-        let handle = unsafe { EvtQuery(0, PCWSTR(path.as_ptr()), PCWSTR(query.as_ptr()), EVT_QUERY_CHANNEL_PATH | EVT_QUERY_FORWARD_DIRECTION) };
-        let Ok(query_handle) = handle else { return Ok((ChannelResult { channel, bookmark, status: "unavailable", events: Vec::new() }, 0)); };
-        let bookmark_handle = input
-            .map(|value| wide(value))
-            .map(|value| unsafe { EvtCreateBookmark(PCWSTR(value.as_ptr())).ok() })
-            .unwrap_or_else(|| unsafe { EvtCreateBookmark(PCWSTR::null()).ok() });
-        let positioned = input.is_some() && bookmark_handle.is_some_and(|bookmark_handle| unsafe {
-            EvtSeek(query_handle, 1, bookmark_handle, 0, EVT_SEEK_RELATIVE_TO_BOOKMARK).is_ok()
-        });
-        let reset = !positioned;
-        let status = bookmark_status(input, positioned);
-        if reset {
-            unsafe { let _ = EvtSeek(query_handle, -1, 0, 0, EVT_SEEK_END); }
+    fn event_from_handle(handle: isize, channel: &'static str) -> Option<PolicyRecord> {
+        let xml = render(handle, EVT_RENDER_EVENT_XML)?;
+        let id = xml_value(&xml, "EventID", None)?.parse().ok()?;
+        let record_id = xml_value(&xml, "EventRecordID", None)?.parse().ok()?;
+        let level_number = xml_value(&xml, "Level", None).and_then(|value| value.parse().ok()).unwrap_or(4);
+        let occurred_at = xml_value(&xml, "TimeCreated", Some("SystemTime")).unwrap_or_else(iso_now);
+        let provider = sanitize_provider(&xml_value(&xml, "Provider", Some("Name")).unwrap_or_default());
+        if channel == "Security" {
+            return Some(PolicyRecord { bookmark: String::new(), event: None, failed_logon: (id == 4625).then(|| (occurred_at, data_value(&xml, "TargetUserName"))) });
         }
-        let mut events = Vec::new();
+        let message = format_message(&provider, handle).unwrap_or_else(|| event_data_text(&xml));
+        Some(PolicyRecord { bookmark: String::new(), event: Some(Event { record_id, provider, event_id: id, level: level(level_number, id), occurred_at, message: sanitize_message(&message) }), failed_logon: None })
+    }
+    fn newest_bookmark(path: PCWSTR) -> Option<String> {
+        let query = unsafe { EvtQuery(0, path, PCWSTR::null(), EVT_QUERY_CHANNEL_PATH | EVT_QUERY_REVERSE_DIRECTION).ok()? };
         let mut handles = [0_isize; 1];
         let mut returned = 0_u32;
-        while reset || events.len() < limit {
-            if unsafe { EvtNext(query_handle, &mut handles, 0, 0, &mut returned).is_err() } || returned != 1 { break; }
-            if !reset {
-                if let Some(event) = event_from_handle(handles[0], channel, failed) { events.push(event); }
-            }
-            if let Some(bookmark_handle) = bookmark_handle {
-                unsafe { let _ = EvtUpdateBookmark(bookmark_handle, handles[0]); }
-                if let Some(value) = render(bookmark_handle, EVT_RENDER_BOOKMARK) { bookmark = value; }
-            }
-            unsafe { let _ = EvtClose(handles[0]); }
-            returned = 0;
-            if reset { break; }
+        let found = unsafe { EvtNext(query, &mut handles, 1, 0, &mut returned).is_ok() };
+        let result = if found && returned == 1 {
+            let bookmark = unsafe { EvtCreateBookmark(PCWSTR::null()).ok()? };
+            let result = unsafe { EvtUpdateBookmark(bookmark, handles[0]).is_ok() }.then(|| render(bookmark, EVT_RENDER_BOOKMARK)).flatten();
+            unsafe { let _ = EvtClose(bookmark); let _ = EvtClose(handles[0]); }
+            result
+        } else { None };
+        unsafe { let _ = EvtClose(query); }
+        result
+    }
+    fn collect_channel(channel: &'static str, input: Option<&str>, limit: usize, failed: &mut FailedLogons) -> Result<(ChannelResult, usize), String> {
+        let path = wide(channel);
+        let query_text = wide(xpath(channel));
+        let query = unsafe { EvtQuery(0, PCWSTR(path.as_ptr()), PCWSTR(query_text.as_ptr()), EVT_QUERY_CHANNEL_PATH | EVT_QUERY_FORWARD_DIRECTION) };
+        let Ok(query_handle) = query else { return Ok((ChannelResult { channel, bookmark: input.unwrap_or_default().into(), status: "unavailable", events: Vec::new() }, 0)); };
+        let input_bookmark = input.unwrap_or_default();
+        let bookmark_handle = input.map(|value| wide(value)).and_then(|value| unsafe { EvtCreateBookmark(PCWSTR(value.as_ptr())).ok() });
+        let positioned = input.is_some() && bookmark_handle.is_some_and(|bookmark| unsafe { EvtSeek(query_handle, 1, bookmark, 0, EVT_SEEK_RELATIVE_TO_BOOKMARK).is_ok() });
+        if !positioned {
+            let bookmark = newest_bookmark(PCWSTR(path.as_ptr())).unwrap_or_default();
+            if let Some(handle) = bookmark_handle { unsafe { let _ = EvtClose(handle); } }
+            unsafe { let _ = EvtClose(query_handle); }
+            return Ok((ChannelResult { channel, bookmark, status: "reset", events: Vec::new() }, 0));
         }
-        if let Some(bookmark_handle) = bookmark_handle { unsafe { let _ = EvtClose(bookmark_handle); } }
+        let mut records = Vec::new();
+        let mut handles = [0_isize; 1];
+        let mut returned = 0_u32;
+        while records.len() < limit {
+            if unsafe { EvtNext(query_handle, &mut handles, 1, 0, &mut returned).is_err() } || returned != 1 { break; }
+            let handle = handles[0];
+            let Some(mut record) = event_from_handle(handle, channel) else {
+                unsafe { let _ = EvtClose(handle); }
+                break;
+            };
+            if let Some(bookmark) = bookmark_handle {
+                if unsafe { EvtUpdateBookmark(bookmark, handle).is_err() } {
+                    unsafe { let _ = EvtClose(handle); }
+                    break;
+                }
+                record.bookmark = render(bookmark, EVT_RENDER_BOOKMARK).unwrap_or_default();
+            }
+            records.push(record);
+            unsafe { let _ = EvtClose(handle); }
+            returned = 0;
+        }
+        let policy = process_records(records, input_bookmark, limit, channel == "Security");
+        if let Some(handle) = bookmark_handle { unsafe { let _ = EvtClose(handle); } }
         unsafe { let _ = EvtClose(query_handle); }
-        let used = events.len();
-        Ok((ChannelResult { channel, bookmark, status, events: if reset { Vec::new() } else { events } }, if reset { 0 } else { used }))
+        *failed = policy.failed_logons;
+        let used = policy.events.len();
+        Ok((ChannelResult { channel, bookmark: policy.bookmark, status: "ok", events: policy.events }, used))
     }
 }
-
 #[cfg(windows)]
 pub use windows_collector::collect;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn xpath_filters_only_contract_ids() { assert!(xpath("System").contains("EventID=41")); assert!(xpath("Security").contains("EventID=4625")); }
+    fn event(id: u64) -> Event { Event { record_id: id, provider: "p".into(), event_id: 41, level: "critical", occurred_at: "2026-01-01T00:00:00Z".into(), message: "m".into() } }
+    #[test] fn xpath_filters_contract_ids() { assert!(xpath("System").contains("EventID=41")); assert!(xpath("Security").contains("EventID=4625")); }
     #[test] fn validates_bounds() { assert!(validate(&serde_json::json!({"bookmarks":{},"maxEvents":101})).is_err()); assert!(validate(&serde_json::json!({"bookmarks":{},"maxEvents":1})).is_ok()); }
-    #[test] fn bookmark_resets_without_a_parseable_opaque_value() { assert_eq!(bookmark_status(None, false), "reset"); assert_eq!(bookmark_status(Some("opaque"), false), "reset"); assert_eq!(bookmark_status(Some("opaque"), true), "ok"); }
-    #[test] fn sanitizes_message() { assert_eq!(sanitize_message("a\n\tb\u{0}"), "ab"); assert_eq!(sanitize_provider(&"x".repeat(200)).len(), 190); }
-    #[test] fn aggregates_failed_logons() { let mut out = FailedLogons::default(); for _ in 0..10_005 { add_failed_logon(&mut out, "2026-01-01T00:00:00Z".into(), Some("user")); } assert_eq!(out.count, 10_000); assert_eq!(out.accounts, vec!["user"]); }
+    #[test] fn bookmark_reset_status() { assert_eq!(bookmark_status(None, false), "reset"); assert_eq!(bookmark_status(Some("x"), false), "reset"); assert_eq!(bookmark_status(Some("x"), true), "ok"); }
+    #[test] fn sanitizes_newlines_as_spaces() { assert_eq!(sanitize_message(" a\n\t b\u{0} c "), "a b c"); assert_eq!(sanitize_provider(&"x".repeat(200)).len(), 190); }
+    #[test] fn aggregates_accounts() { let mut out = FailedLogons::default(); for account in ["z", "y", "x", "w", "v", "u"] { add_failed_logon(&mut out, "2026-01-01T00:00:00Z".into(), Some(account)); } assert_eq!(out.count, 6); assert_eq!(out.accounts, vec!["v", "w", "x", "y", "z"]); }
+    #[test] fn shared_limit_advances_only_returned_records() { let records = (1..=4).map(|id| PolicyRecord { bookmark: format!("b{id}"), event: Some(event(id)), failed_logon: None }); let result = process_records(records, "old", 2, false); assert_eq!(result.events.len(), 2); assert_eq!(result.bookmark, "b2"); }
+    #[test] fn parse_failure_does_not_advance() { let result = process_records([PolicyRecord { bookmark: "bad".into(), event: None, failed_logon: None }], "old", 10, false); assert_eq!(result.bookmark, "old"); }
+    #[test] fn security_caps_processed_records() { let records = (0..10_005).map(|id| PolicyRecord { bookmark: format!("b{id}"), event: None, failed_logon: Some(("2026-01-01T00:00:00Z".into(), Some("user".into()))) }); let result = process_records(records, "old", 100, true); assert_eq!(result.failed_logons.count, 10_000); assert_eq!(result.processed, 10_000); assert_eq!(result.bookmark, "b9999"); }
 }

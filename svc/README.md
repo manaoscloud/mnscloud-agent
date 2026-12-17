@@ -46,7 +46,8 @@ The native `host.eventlog.collect` request does not invoke PowerShell. Its param
 `{"bookmarks":{"System":string|null,"Application":string|null,"Security":string|null},"maxEvents":N}`
 where `N` is 1 through 100 and defaults to 100. It reads only the bounded critical/error and
 curated Event IDs from System and Application, and aggregates Security 4625 failed logons. Invalid
-or missing bookmarks reset a channel at its newest record without backfilling. Messages and
+or missing bookmarks reset a channel at the newest record from an unfiltered channel query,
+without backfilling. Messages and
 providers are single-line, control-character-free, and bounded; the response is capped at 1 MiB.
 
 ## Updates and rollback
