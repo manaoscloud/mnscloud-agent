@@ -1096,7 +1096,7 @@ fn process_security_request(id: &str, params: &Value, request_id: &str) -> PipeR
             request_id: request_id.into(),
             code: 2,
             stdout: String::new(),
-            stderr: message.into(),
+            stderr: message,
         },
     }
 }
