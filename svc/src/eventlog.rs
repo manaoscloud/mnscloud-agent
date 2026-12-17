@@ -72,7 +72,10 @@ pub fn validate(params: &Value) -> Result<(Request, u16), String> {
     let request: Request = serde_json::from_value(params.clone())
         .map_err(|_| "params must contain bookmarks and optional maxEvents".to_owned())?;
     let object = params.as_object().ok_or("params must be an object")?;
-    if object.keys().any(|key| key != "bookmarks" && key != "maxEvents") {
+    if object
+        .keys()
+        .any(|key| key != "bookmarks" && key != "maxEvents")
+    {
         return Err("params contain an unknown field".into());
     }
     if !object.contains_key("bookmarks") {
@@ -102,7 +105,10 @@ pub fn validate(params: &Value) -> Result<(Request, u16), String> {
         &request.bookmarks.application,
         &request.bookmarks.security,
     ] {
-        if value.as_ref().is_some_and(|value| value.chars().count() > MAX_BOOKMARK) {
+        if value
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > MAX_BOOKMARK)
+        {
             return Err("bookmark exceeds 4096 characters".into());
         }
     }
@@ -123,7 +129,10 @@ pub fn xpath(channel: &str) -> &'static str {
 }
 pub fn is_curated(channel: &str, id: u32) -> bool {
     match channel {
-        "System" => matches!(id, 41 | 6008 | 1001 | 7031 | 7034 | 7 | 11 | 51 | 153 | 55 | 98),
+        "System" => matches!(
+            id,
+            41 | 6008 | 1001 | 7031 | 7034 | 7 | 11 | 51 | 153 | 55 | 98
+        ),
         "Application" => matches!(id, 1000 | 1002),
         _ => false,
     }
@@ -183,10 +192,12 @@ pub fn add_failed_logon(result: &mut FailedLogons, occurred_at: String, account:
     result.last_at = Some(occurred_at);
     if let Some(account) = account {
         let account = sanitize(account, 64);
-        if !account.is_empty() && !result.accounts.iter().any(|item| item == &account) {
+        if !account.is_empty()
+            && result.accounts.len() < MAX_ACCOUNTS
+            && !result.accounts.iter().any(|item| item == &account)
+        {
             result.accounts.push(account);
             result.accounts.sort();
-            result.accounts.truncate(MAX_ACCOUNTS);
         }
     }
 }
@@ -300,7 +311,11 @@ mod windows_collector {
             ("Application", request.bookmarks.application),
             ("Security", request.bookmarks.security),
         ] {
-            let limit = if channel == "Security" { MAX_FAILED_LOGONS } else { remaining };
+            let limit = if channel == "Security" {
+                MAX_FAILED_LOGONS
+            } else {
+                remaining
+            };
             let (result, used) = collect_channel(
                 channel,
                 bookmark.as_deref(),
@@ -350,8 +365,10 @@ mod windows_collector {
         }
         let units = (used as usize / 2).min(buffer.len() / 2);
         let values = buffer[..units * 2]
-            .chunks_exact(2)
-            .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_ne_bytes(*pair))
             .take_while(|value| *value != 0)
             .collect::<Vec<_>>();
         String::from_utf16(&values).ok()
@@ -525,14 +542,7 @@ mod windows_collector {
             .and_then(|value| unsafe { EvtCreateBookmark(PCWSTR(value.as_ptr())).ok() });
         let positioned = input.is_some()
             && bookmark_handle.is_some_and(|bookmark| unsafe {
-                EvtSeek(
-                    query_handle,
-                    1,
-                    bookmark,
-                    0,
-                    EvtSeekRelativeToBookmark.0,
-                )
-                .is_ok()
+                EvtSeek(query_handle, 1, bookmark, 0, EvtSeekRelativeToBookmark.0).is_ok()
             });
         if !positioned {
             let bookmark = newest_bookmark(PCWSTR(path.as_ptr())).unwrap_or_default();
@@ -666,11 +676,7 @@ mod tests {
     fn aggregates_accounts() {
         let mut out = FailedLogons::default();
         for account in ["z", "y", "x", "w", "v", "u"] {
-            add_failed_logon(
-                &mut out,
-                "2026-01-01T00:00:00Z".into(),
-                Some(account),
-            );
+            add_failed_logon(&mut out, "2026-01-01T00:00:00Z".into(), Some(account));
         }
         assert_eq!(out.count, 6);
         assert_eq!(out.accounts, vec!["v", "w", "x", "y", "z"]);
@@ -708,10 +714,7 @@ mod tests {
         let records = (0..10_005).map(|id| PolicyRecord {
             bookmark: format!("b{id}"),
             event: None,
-            failed_logon: Some((
-                "2026-01-01T00:00:00Z".into(),
-                Some("user".into()),
-            )),
+            failed_logon: Some(("2026-01-01T00:00:00Z".into(), Some("user".into()))),
         });
         let result = process_records(records, "old", 100, true);
         assert_eq!(result.failed_logons.count, 10_000);
@@ -734,10 +737,7 @@ mod tests {
                 PolicyRecord {
                     bookmark: "b2".into(),
                     event: None,
-                    failed_logon: Some((
-                        "2026-01-01T00:01:00Z".into(),
-                        Some("second".into()),
-                    )),
+                    failed_logon: Some(("2026-01-01T00:01:00Z".into(), Some("second".into()))),
                 },
             ],
             "old",
