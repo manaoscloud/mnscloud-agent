@@ -328,7 +328,10 @@ pub fn valid_sha256(value: &str) -> bool {
 }
 
 pub fn valid_package_install(id: &str, path: &str) -> bool {
-    let id_ok = matches!(id, "crowdsec" | "crowdsec-firewall-bouncer" | "dotnet-runtime-10");
+    let id_ok = matches!(
+        id,
+        "crowdsec" | "crowdsec-firewall-bouncer" | "dotnet-runtime-10"
+    );
     let path = path.to_ascii_lowercase();
     let path_ok = path.len() <= 512
         && path.starts_with("c:\\programdata\\mnscloud\\agent\\")

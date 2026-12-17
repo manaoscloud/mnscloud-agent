@@ -5,8 +5,7 @@ use crate::{
     accepts_signature, authorized_token_sid, backoff, decode_pipe_frame, decode_response_frame,
     encode_pipe_frame, encode_response_frame, expected_agent_path, parse_config, parse_request,
     valid_package_install, valid_sha256, valid_version, validate_script, virtual_service_sid,
-    AuthenticodeResult,
-    InstallValues, PipeResponse, MAX_OUTPUT, MAX_RESPONSE_FRAME,
+    AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT, MAX_RESPONSE_FRAME,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
@@ -1134,12 +1133,10 @@ fn install_package(params: &Value) -> Result<(u16, String, String), &'static str
     if !actual.eq_ignore_ascii_case(expected) {
         return Err("package hash does not match the pinned artifact");
     }
-    fs::create_dir_all(PACKAGE_STAGING)
-        .map_err(|_| "cannot create package staging directory")?;
+    fs::create_dir_all(PACKAGE_STAGING).map_err(|_| "cannot create package staging directory")?;
     let staged = Path::new(PACKAGE_STAGING).join(format!("{id}.package"));
     fs::copy(source, &staged).map_err(|_| "cannot stage package")?;
-    let staged_metadata = fs::metadata(&staged)
-        .map_err(|_| "staged package is not readable")?;
+    let staged_metadata = fs::metadata(&staged).map_err(|_| "staged package is not readable")?;
     if size != 0 && staged_metadata.len() != size {
         let _ = fs::remove_file(&staged);
         return Err("staged package size does not match the pinned artifact");
@@ -1185,15 +1182,18 @@ fn hash_file<D: Digest + Default>(path: &Path) -> Result<String, &'static str> {
     let mut hasher = D::default();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|_| "cannot hash package")?;
+        let read = file.read(&mut buffer).map_err(|_| "cannot hash package")?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Ok(hex)
 }
 
 fn fixed_firewall_script(script: &str, params: &Value) -> Result<(String, String), &'static str> {
