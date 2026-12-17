@@ -44,20 +44,35 @@ Deno.test("Windows privileged request validates ids and schemas", () => {
     Error,
   );
   assertThrows(() => validateWindowsPrivilegedRequest("windows-posture", { extra: true }), Error);
+  assertEquals(
+    validateWindowsPrivilegedRequest("host.eventlog.collect", {
+      bookmarks: { System: null, Application: null, Security: null },
+      maxEvents: 100,
+    }).id,
+    "host.eventlog.collect",
+  );
+  assertThrows(
+    () =>
+      validateWindowsPrivilegedRequest("host.eventlog.collect", {
+        bookmarks: { System: "x".repeat(4097), Application: null, Security: null },
+        maxEvents: 100,
+      }),
+    Error,
+  );
 });
 
 Deno.test("Windows privileged helper uses one-line request and response framing", async () => {
   let request = "";
-  setWindowsPrivilegedCommandForTest(async (_executable, input) => {
+  setWindowsPrivilegedCommandForTest((_executable, input) => {
     request = input;
     const parsed = JSON.parse(request.trim()) as { requestId: string };
-    return {
+    return Promise.resolve({
       code: 0,
       stdout:
         JSON.stringify({ v: 1, requestId: parsed.requestId, code: 0, stdout: "ok\n", stderr: "" }) +
         "\n",
       stderr: "",
-    };
+    });
   });
   try {
     const result = await runWindowsPrivileged("windows-posture", {}, 1000);

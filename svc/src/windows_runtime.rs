@@ -990,6 +990,25 @@ fn process_request(handle: HANDLE) -> PipeResponse {
             },
         };
     }
+    if request.id == "host.eventlog.collect" {
+        return match crate::eventlog::collect(&request.params) {
+            Ok(stdout) if stdout.len() <= MAX_OUTPUT => PipeResponse {
+                v: 1,
+                request_id: request.request_id,
+                code: 0,
+                stdout,
+                stderr: String::new(),
+            },
+            Ok(_) => error("event log output exceeds 1 MiB", 1),
+            Err(message) => PipeResponse {
+                v: 1,
+                request_id: request.request_id,
+                code: 2,
+                stdout: String::new(),
+                stderr: message,
+            },
+        };
+    }
     match validate_script(&request.id, &request.params) {
         Ok(script) => execute_script(
             script.source,

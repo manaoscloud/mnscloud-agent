@@ -416,6 +416,7 @@ pub fn accepts_signature(result: &AuthenticodeResult, policy: &SignaturePolicy) 
     status_ok && (pinned || subject_ok) && thumbprint_ok
 }
 
+pub mod eventlog;
 pub mod host_metrics;
 #[cfg(windows)]
 pub mod windows_runtime;

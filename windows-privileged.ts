@@ -1,4 +1,5 @@
 export type WindowsPrivilegedId =
+  | "host.eventlog.collect"
   | "windows-update-install"
   | "windows-update-search"
   | "windows-posture"
@@ -89,10 +90,52 @@ function validateParams(entry: ManifestEntry, params: unknown): Record<string, u
 }
 
 export function validateWindowsPrivilegedRequest(id: string, params: unknown): ManifestEntry {
+  if (id === "host.eventlog.collect") {
+    validateWindowsEventLogParams(params);
+    return {
+      id: id as WindowsPrivilegedId,
+      file: "",
+      sha256: "",
+      params: {},
+    };
+  }
   const entry = entries().get(id as WindowsPrivilegedId);
   if (!entry) throw new Error(`Unknown Windows privileged script: ${id}`);
   validateParams(entry, params);
   return entry;
+}
+
+function validateWindowsEventLogParams(params: unknown): void {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error("Invalid parameters for host.eventlog.collect");
+  }
+  const value = params as Record<string, unknown>;
+  if (Object.keys(value).sort((a, b) => a.localeCompare(b)).join(",") !== "bookmarks,maxEvents") {
+    throw new Error("Unexpected parameters for host.eventlog.collect");
+  }
+  if (
+    !Number.isInteger(value.maxEvents) || (value.maxEvents as number) < 1 ||
+    (value.maxEvents as number) > 100
+  ) {
+    throw new Error("Invalid maxEvents for host.eventlog.collect");
+  }
+  const bookmarks = value.bookmarks;
+  if (!bookmarks || typeof bookmarks !== "object" || Array.isArray(bookmarks)) {
+    throw new Error("Invalid bookmarks for host.eventlog.collect");
+  }
+  const record = bookmarks as Record<string, unknown>;
+  if (
+    Object.keys(record).sort((a, b) => a.localeCompare(b)).join(",") !==
+      "Application,Security,System"
+  ) {
+    throw new Error("Invalid bookmark channels for host.eventlog.collect");
+  }
+  for (const channel of ["System", "Application", "Security"]) {
+    const bookmark = record[channel];
+    if (bookmark !== null && (typeof bookmark !== "string" || bookmark.length > 4096)) {
+      throw new Error(`Invalid ${channel} bookmark for host.eventlog.collect`);
+    }
+  }
 }
 
 export function windowsPrivilegedManifest(): Manifest {
@@ -193,6 +236,19 @@ export async function runWindowsHostMetrics(topProcesses = 10, timeoutMs = 20_00
     timeoutMs,
     requestId,
   );
+  return parseHelperResponse(result, requestId);
+}
+
+/** Collects bounded Windows Event Log observations from the native helper. */
+export async function runWindowsEventLog(
+  bookmarks: Record<"System" | "Application" | "Security", string | null>,
+  maxEvents = 100,
+  timeoutMs = 20_000,
+) {
+  const params = { bookmarks, maxEvents };
+  validateWindowsEventLogParams(params);
+  const requestId = crypto.randomUUID();
+  const result = await runHelperCommand("host.eventlog.collect", params, timeoutMs, requestId);
   return parseHelperResponse(result, requestId);
 }
 
