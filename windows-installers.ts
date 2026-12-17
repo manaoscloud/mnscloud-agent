@@ -130,6 +130,15 @@ export function windowsCollectionFromScript(script: string): string | null {
   return /collections install '?([^\s'";]+)/i.exec(script)?.[1] ?? null;
 }
 
+/** Where the bouncer MSI installs its service; the folder is not on the service PATH. */
+export const WINDOWS_BOUNCER_EXE =
+  "$env:ProgramFiles\\CrowdSec\\bouncers\\cs-windows-firewall-bouncer\\cs-windows-firewall-bouncer.exe";
+
+/** Get-NetFirewallProfile serializes Enabled as a GpoBoolean: 1/0 on Windows PowerShell, true/false elsewhere. */
+export function anyWindowsFirewallProfileEnabled(profilesJson: string): boolean {
+  return /"Enabled"\s*:\s*(true|1)\b/i.test(profilesJson);
+}
+
 /** The bouncer MSI refuses to install without the .NET 10 runtime, so .NET goes first. */
 export function windowsInstallOrder(dotnetPresent: boolean): WindowsInstallerId[] {
   return dotnetPresent
