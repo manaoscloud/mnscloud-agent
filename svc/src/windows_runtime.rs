@@ -4,10 +4,12 @@
 use crate::{
     accepts_signature, authorized_token_sid, backoff, decode_pipe_frame, decode_response_frame,
     encode_pipe_frame, encode_response_frame, expected_agent_path, parse_config, parse_request,
-    valid_sha256, valid_version, validate_script, virtual_service_sid, AuthenticodeResult,
+    valid_package_install, valid_sha256, valid_version, validate_script, virtual_service_sid,
+    AuthenticodeResult,
     InstallValues, PipeResponse, MAX_OUTPUT, MAX_RESPONSE_FRAME,
 };
-use sha2::Digest;
+use serde_json::Value;
+use sha2::{Digest, Sha256, Sha512};
 use std::ffi::{c_void, OsStr};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -76,6 +78,11 @@ const UPDATE_ROOT: &str = r"C:\ProgramData\MNSCloud\Agent\updates";
 const INSTALL_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Install";
 const POLICY_KEY: &str = r"SOFTWARE\MNSCloud\Agent\Policy";
 const INSTALL_JSON: &str = r"C:\ProgramData\MNSCloud\Agent\install.json";
+const PACKAGE_STAGING: &str = r"C:\ProgramData\MNSCloud\Agent\package-staging";
+
+const CROWDSEC_SHA256: &str = "decc7a065720934de3c27ae795b52cfe055ba37a637892d8f07a799284c5e374";
+const BOUNCER_SHA256: &str = "7e5696a6d6d1ec1e33ed953b809792f5d46ea0785a8ea8cb04afccc36fbcb3cd";
+const DOTNET_SHA512: &str = "dd733763df4cbcf638d7ab5abc36f401823b0e7d00d29eebaab2317955b3e1c80eec85cf8cad40924212c104908dfaaa2b7c714615985180aaca6d6c791d7890";
 
 pub fn run() {
     match std::env::args().nth(1).as_deref() {
@@ -971,6 +978,16 @@ fn process_request(handle: HANDLE) -> PipeResponse {
     if request.id == "agent.update.apply" {
         return apply_update(&request.params, &request.request_id);
     }
+    if matches!(
+        request.id.as_str(),
+        "package.install"
+            | "firewall.snapshot"
+            | "firewall.ensure-management-rules"
+            | "firewall.restore"
+            | "firewall.stop-bouncer"
+    ) {
+        return process_security_request(&request.id, &request.params, &request.request_id);
+    }
     if request.id == "host.metrics.collect" {
         return match crate::host_metrics::collect(&request.params) {
             Ok(stdout) if stdout.len() <= MAX_OUTPUT => PipeResponse {
@@ -1024,6 +1041,177 @@ fn process_request(handle: HANDLE) -> PipeResponse {
             stderr: error.into(),
         },
     }
+}
+
+fn process_security_request(id: &str, params: &Value, request_id: &str) -> PipeResponse {
+    if id == "package.install" {
+        return match install_package(params) {
+            Ok((code, stdout, stderr)) => PipeResponse {
+                v: 1,
+                request_id: request_id.into(),
+                code,
+                stdout,
+                stderr,
+            },
+            Err(message) => PipeResponse {
+                v: 1,
+                request_id: request_id.into(),
+                code: 2,
+                stdout: String::new(),
+                stderr: message.into(),
+            },
+        };
+    }
+    let result = match id {
+        "firewall.snapshot" => fixed_firewall_script(
+            "Get-NetFirewallProfile | Select-Object Name,Enabled | ConvertTo-Json -Compress",
+            params,
+        ),
+        "firewall.ensure-management-rules" => fixed_firewall_script(
+            "$ports = @(3389,5985,5986,22); $listening = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalPort -Unique; $rules = @(Get-NetFirewallRule -DisplayGroup 'MNSCloud management' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }); foreach ($port in $ports) { $covered = $false; foreach ($rule in $rules) { $filters = @(Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction SilentlyContinue); if ($filters | Where-Object { \"$($_.LocalPort)\" -eq \"$port\" }) { $covered = $true; break } }; if ($listening -contains $port -and -not $covered) { New-NetFirewallRule -DisplayGroup 'MNSCloud management' -DisplayName ('MNSCloud management ' + $port) -Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -Profile Any | Out-Null } }; 'ok'",
+            params,
+        ),
+        "firewall.restore" => fixed_firewall_script(
+            "$state = ($env:MNSCLOUD_HELPER_PARAMS | ConvertFrom-Json).snapshot | ConvertFrom-Json; foreach ($profile in @($state)) { Set-NetFirewallProfile -Name $profile.Name -Enabled ([bool]$profile.Enabled) }",
+            params,
+        ),
+        "firewall.stop-bouncer" => fixed_firewall_script(
+            "$services = @(Get-Service | Where-Object { $_.Name -in @('cs-windows-firewall-bouncer','crowdsec-windows-firewall-bouncer') -or $_.DisplayName -eq 'CrowdSec Windows Firewall Bouncer' }); foreach ($service in $services) { Stop-Service -InputObject $service -Force; $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }; 'ok'",
+            params,
+        ),
+        _ => Err("unknown security helper command"),
+    };
+    match result {
+        Ok((stdout, stderr)) => PipeResponse {
+            v: 1,
+            request_id: request_id.into(),
+            code: 0,
+            stdout,
+            stderr,
+        },
+        Err(message) => PipeResponse {
+            v: 1,
+            request_id: request_id.into(),
+            code: 2,
+            stdout: String::new(),
+            stderr: message.into(),
+        },
+    }
+}
+
+fn install_package(params: &Value) -> Result<(u16, String, String), &'static str> {
+    let object = params.as_object().ok_or("params must be object")?;
+    if object.len() != 2 {
+        return Err("invalid package parameters");
+    }
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing package id")?;
+    let path = object
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or("missing package path")?;
+    if !valid_package_install(id, path) {
+        return Err("invalid package id or path");
+    }
+    let (expected, size) = match id {
+        "crowdsec" => (CROWDSEC_SHA256, 121_176_064),
+        "crowdsec-firewall-bouncer" => (BOUNCER_SHA256, 2_179_072),
+        "dotnet-runtime-10" => (DOTNET_SHA512, 0),
+        _ => return Err("unsupported package id"),
+    };
+    let source = Path::new(path);
+    let metadata = fs::metadata(source).map_err(|_| "package file is not readable")?;
+    if size != 0 && metadata.len() != size {
+        return Err("package size does not match the pinned artifact");
+    }
+    let actual = if id == "dotnet-runtime-10" {
+        hash_file::<Sha512>(source)
+    } else {
+        hash_file::<Sha256>(source)
+    }?;
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err("package hash does not match the pinned artifact");
+    }
+    fs::create_dir_all(PACKAGE_STAGING)
+        .map_err(|_| "cannot create package staging directory")?;
+    let staged = Path::new(PACKAGE_STAGING).join(format!("{id}.package"));
+    fs::copy(source, &staged).map_err(|_| "cannot stage package")?;
+    let staged_metadata = fs::metadata(&staged)
+        .map_err(|_| "staged package is not readable")?;
+    if size != 0 && staged_metadata.len() != size {
+        let _ = fs::remove_file(&staged);
+        return Err("staged package size does not match the pinned artifact");
+    }
+    let staged_actual = if id == "dotnet-runtime-10" {
+        hash_file::<Sha512>(&staged)
+    } else {
+        hash_file::<Sha256>(&staged)
+    }?;
+    if !staged_actual.eq_ignore_ascii_case(expected) {
+        let _ = fs::remove_file(&staged);
+        return Err("staged package hash does not match the pinned artifact");
+    }
+    let staged_name = staged.to_string_lossy().into_owned();
+    let result = if id == "dotnet-runtime-10" {
+        Command::new(&staged)
+            .args(["/install", "/quiet", "/norestart"])
+            .status()
+    } else {
+        Command::new("msiexec.exe")
+            .args(["/i", &staged_name, "/qn", "/norestart"])
+            .status()
+    };
+    let code = result
+        .map_err(|_| "package installer could not start")?
+        .code()
+        .unwrap_or(1)
+        .try_into()
+        .unwrap_or(1);
+    let _ = fs::remove_file(staged);
+    if code != 0 && code != 1638 && code != 3010 {
+        return Err("package installer failed");
+    }
+    let output = serde_json::json!({
+        "exitCode": code,
+        "rebootRequired": code == 3010,
+    });
+    Ok((code, output.to_string(), String::new()))
+}
+
+fn hash_file<D: Digest + Default>(path: &Path) -> Result<String, &'static str> {
+    let mut file = fs::File::open(path).map_err(|_| "package file is not readable")?;
+    let mut hasher = D::default();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|_| "cannot hash package")?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn fixed_firewall_script(script: &str, params: &Value) -> Result<(String, String), &'static str> {
+    if !params.is_object() {
+        return Err("params must be object");
+    }
+    // Non-terminating cmdlet errors must fail the command so callers never report a rollback
+    // that did not happen.
+    let script = format!("$ErrorActionPreference = 'Stop'; {script}");
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()])
+        .env("MNSCLOUD_HELPER_PARAMS", params.to_string())
+        .output()
+        .map_err(|_| "firewall command could not start")?;
+    if !output.status.success() {
+        return Err("firewall command failed");
+    }
+    Ok((bounded(output.stdout), bounded(output.stderr)))
 }
 
 fn execute_script(

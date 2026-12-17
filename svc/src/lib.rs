@@ -327,6 +327,18 @@ pub fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+pub fn valid_package_install(id: &str, path: &str) -> bool {
+    let id_ok = matches!(id, "crowdsec" | "crowdsec-firewall-bouncer" | "dotnet-runtime-10");
+    let path = path.to_ascii_lowercase();
+    let path_ok = path.len() <= 512
+        && path.starts_with("c:\\programdata\\mnscloud\\agent\\")
+        && (path.ends_with(".msi") || path.ends_with(".exe"))
+        && !path.contains("..")
+        && !path.contains('*')
+        && !path.contains('?');
+    id_ok && path_ok
+}
+
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1_u64.checked_shl(attempt.min(8)).unwrap_or(256).min(300))
 }
@@ -550,6 +562,11 @@ mod tests {
         assert!(!valid_version("1.2"));
         assert!(valid_sha256(&"a".repeat(64)));
         assert!(!valid_sha256("deadbeef"));
+        assert!(valid_package_install(
+            "crowdsec",
+            r"C:\ProgramData\MNSCloud\Agent\installers\crowdsec.msi"
+        ));
+        assert!(!valid_package_install("powershell", r"C:\temp\x.exe"));
     }
 
     #[test]

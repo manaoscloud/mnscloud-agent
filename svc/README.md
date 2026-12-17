@@ -66,9 +66,11 @@ from a CREATE_NEW file in the SYSTEM/Administrators-only `staged` directory and 
 only a plain destination file. The transition and signature decisions are pure and unit-tested.
 
 The helper does not provide a legacy PowerShell transport: when its named pipe is unavailable,
-Windows jobs fail with `Windows helper service is not available`. CrowdSec installation is not a
-helper operation: a Windows administrator must install it and its firewall remediation component;
-the Agent only manages an existing installation.
+Windows jobs fail with `Windows helper service is not available`. The typed `package.install`
+operation accepts only the pinned CrowdSec, Windows firewall bouncer, and .NET Runtime 10 artifacts,
+verifies their compiled hashes and sizes after staging, and runs the installer as SYSTEM. Firewall
+snapshot, management-listener rule creation, restore, and bouncer-stop are also typed helper
+operations; no Chocolatey or free-form command is used.
 
 The service writes operational events to the `MNSCloudAgent` Windows Event Log source and rotates
 `C:\ProgramData\MNSCloud\Agent\logs\svc.log` at five 5 MiB files. No tenant authorization, secrets,

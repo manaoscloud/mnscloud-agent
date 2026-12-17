@@ -92,7 +92,14 @@ Deno.test("every statically named privileged call site is in the manifest", asyn
     match[1]
   );
   const allowed = new Set<string>(windowsPrivilegedManifest().scripts.map((entry) => entry.id));
-  for (const id of ids) assert(allowed.has(id), `missing manifest entry for ${id}`);
+  const native = new Set([
+    "package.install",
+    "firewall.snapshot",
+    "firewall.ensure-management-rules",
+    "firewall.restore",
+    "firewall.stop-bouncer",
+  ]);
+  for (const id of ids) assert(allowed.has(id) || native.has(id), `missing helper entry for ${id}`);
 });
 
 Deno.test("main Windows privileged call sites use manifest-compatible parameter shapes", async () => {
@@ -100,12 +107,22 @@ Deno.test("main Windows privileged call sites use manifest-compatible parameter 
   const expectedShapes: Record<string, Record<string, unknown>> = {
     "crowdsec-events-alerts": { confirm: true },
     "crowdsec-events-decisions": { confirm: true },
+    "crowdsec-firewall-enable": { confirm: true },
+    "crowdsec-services-start": { confirm: true },
     "windows-reboot": { delaySeconds: 120 },
   };
+  const nativeIds = new Set([
+    "package.install",
+    "firewall.snapshot",
+    "firewall.ensure-management-rules",
+    "firewall.restore",
+    "firewall.stop-bouncer",
+  ]);
   const calls = [...source.matchAll(
     /runWindowsPrivileged\(\s*["']([^"']+)["']\s*,\s*(\{[^}]*\})/gs,
   )];
   for (const [, id, paramsLiteral] of calls) {
+    if (nativeIds.has(id)) continue;
     const params = expectedShapes[id];
     assert(params, `unregistered static call-site shape for ${id}`);
     validateWindowsPrivilegedRequest(id, params);
