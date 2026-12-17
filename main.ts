@@ -183,7 +183,11 @@ import {
   runWindowsPrivileged,
   runWindowsUpdateApply,
 } from "./windows-privileged.ts";
-import { installWindowsPackages, runFirewallSafeguard } from "./windows-installers.ts";
+import {
+  installWindowsPackages,
+  runFirewallSafeguard,
+  windowsCollectionFromScript,
+} from "./windows-installers.ts";
 import { enrollWindowsAgent } from "./windows-enroll.ts";
 import { downloadWindowsUpdate } from "./windows-update.ts";
 import {
@@ -6658,7 +6662,7 @@ async function runPowerShellInstallStep(
 ) {
   let result;
   if (IS_WINDOWS) {
-    const collection = /collections install ([^\s'";]+)/i.exec(script)?.[1];
+    const collection = windowsCollectionFromScript(script);
     const id = collection
       ? "crowdsec-collection-install"
       : label === "Enable Windows Firewall profiles"

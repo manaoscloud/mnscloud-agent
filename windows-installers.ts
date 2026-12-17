@@ -125,6 +125,11 @@ async function download(installer: WindowsInstaller, deps: InstallerDeps): Promi
   return path;
 }
 
+/** The collection named by a CrowdSec install step; PowerShell steps quote the name. */
+export function windowsCollectionFromScript(script: string): string | null {
+  return /collections install '?([^\s'";]+)/i.exec(script)?.[1] ?? null;
+}
+
 /** The bouncer MSI refuses to install without the .NET 10 runtime, so .NET goes first. */
 export function windowsInstallOrder(dotnetPresent: boolean): WindowsInstallerId[] {
   return dotnetPresent
