@@ -1,4 +1,5 @@
 import {
+  FIREWALL_PROBE_FAILED,
   installerExit,
   installWindowsPackages,
   parsePackageInstallResult,
@@ -88,6 +89,7 @@ Deno.test("firewall safeguard restores and stops the bouncer after a failed prob
     },
   });
   assert(result.outcome === "rolled_back");
+  assert(result.reason === FIREWALL_PROBE_FAILED);
   assert(events.join(",") === "rules,change,restore,stop");
 });
 
@@ -157,4 +159,17 @@ Deno.test("firewall safeguard retries the probe before rolling back", async () =
   assert(result.outcome === "changed");
   assert(probes === 3);
   assert(events.join(",") === "sleep:10000,sleep:10000");
+});
+
+Deno.test("firewall safeguard reports why it rolled back", async () => {
+  const result = await runFirewallSafeguard({
+    snapshot: () => Promise.resolve("snapshot"),
+    ensureManagementRules: () => Promise.resolve(),
+    change: () => Promise.reject(new Error("Could not start CrowdSec services")),
+    probe: () => Promise.resolve(true),
+    restore: () => Promise.resolve(),
+    stopBouncer: () => Promise.resolve(),
+  });
+  assert(result.outcome === "rolled_back");
+  assert(result.reason === "Could not start CrowdSec services");
 });

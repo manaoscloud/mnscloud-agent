@@ -6860,7 +6860,7 @@ async function installWindowsCyberSecurityStack(
     label: "Firewall safeguard",
     code: safeguard.outcome === "changed" ? 0 : 1,
     stdout: safeguard.outcome,
-    stderr: "",
+    stderr: safeguard.reason ?? "",
   });
 
   await progress(
@@ -6874,6 +6874,7 @@ async function installWindowsCyberSecurityStack(
     installedPackages: ["crowdsec", "crowdsec-windows-firewall-bouncer"],
     installedCollections: collections,
     outcome: safeguard.outcome,
+    rollbackReason: safeguard.reason ?? null,
     rebootRequired: packageResult.rebootRequired,
     steps,
   };
