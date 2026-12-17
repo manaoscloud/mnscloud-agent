@@ -125,6 +125,13 @@ async function download(installer: WindowsInstaller, deps: InstallerDeps): Promi
   return path;
 }
 
+/** The bouncer MSI refuses to install without the .NET 10 runtime, so .NET goes first. */
+export function windowsInstallOrder(dotnetPresent: boolean): WindowsInstallerId[] {
+  return dotnetPresent
+    ? ["crowdsec", "crowdsec-firewall-bouncer"]
+    : ["crowdsec", "dotnet-runtime-10", "crowdsec-firewall-bouncer"];
+}
+
 export async function installWindowsPackages(deps: InstallerDeps): Promise<{
   installed: WindowsInstallerId[];
   skipped: WindowsInstallerId[];
@@ -133,9 +140,9 @@ export async function installWindowsPackages(deps: InstallerDeps): Promise<{
   const installed: WindowsInstallerId[] = [];
   const skipped: WindowsInstallerId[] = [];
   let rebootRequired = false;
-  const ids: WindowsInstallerId[] = ["crowdsec", "crowdsec-firewall-bouncer"];
-  if (!(await deps.dotnetRuntimePresent())) ids.push("dotnet-runtime-10");
-  else skipped.push("dotnet-runtime-10");
+  const dotnetPresent = await deps.dotnetRuntimePresent();
+  const ids = windowsInstallOrder(dotnetPresent);
+  if (dotnetPresent) skipped.push("dotnet-runtime-10");
   for (const id of ids) {
     if (deps.installerPresent && await deps.installerPresent(id)) {
       skipped.push(id);

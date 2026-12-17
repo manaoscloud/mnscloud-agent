@@ -6763,7 +6763,10 @@ async function installWindowsCyberSecurityStack(
       remove: async (path) => await Deno.remove(path),
     },
     dotnetRuntimePresent: async () =>
-      /Microsoft\.NETCore\.App\s+10\./i.test(await commandText("dotnet --list-runtimes", "")),
+      // The service PATH is fixed at start, so a runtime installed later is found by full path.
+      /Microsoft\.NETCore\.App\s+10\./i.test(
+        await commandText('& "$env:ProgramFiles\\dotnet\\dotnet.exe" --list-runtimes', ""),
+      ),
     installerPresent: async (id) => {
       if (id === "crowdsec") return /1\.8\.3/.test(await commandText("crowdsec -version", ""));
       if (id === "crowdsec-firewall-bouncer") {
