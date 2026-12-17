@@ -5,6 +5,7 @@ import {
   runFirewallSafeguard,
   verifyWindowsInstaller,
   WINDOWS_INSTALLERS,
+  windowsCollectionFromScript,
   windowsInstallOrder,
 } from "./windows-installers.ts";
 
@@ -115,4 +116,17 @@ Deno.test("the .NET runtime installs before the firewall bouncer that needs it",
   const order = windowsInstallOrder(false);
   assert(order.indexOf("dotnet-runtime-10") < order.indexOf("crowdsec-firewall-bouncer"));
   assert(!windowsInstallOrder(true).includes("dotnet-runtime-10"));
+});
+
+Deno.test("windowsCollectionFromScript reads quoted and bare collection names", () => {
+  assert(
+    windowsCollectionFromScript(
+      "if (Get-Command cscli) { cscli hub update\ncscli collections install 'crowdsecurity/windows' --force }",
+    ) === "crowdsecurity/windows",
+  );
+  assert(
+    windowsCollectionFromScript("cscli collections install crowdsecurity/iis --force") ===
+      "crowdsecurity/iis",
+  );
+  assert(windowsCollectionFromScript("Start-Service crowdsec") === null);
 });
