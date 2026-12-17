@@ -1,4 +1,5 @@
 import {
+  anyWindowsFirewallProfileEnabled,
   FIREWALL_PROBE_FAILED,
   installerExit,
   installWindowsPackages,
@@ -172,4 +173,17 @@ Deno.test("firewall safeguard reports why it rolled back", async () => {
   });
   assert(result.outcome === "rolled_back");
   assert(result.reason === "Could not start CrowdSec services");
+});
+
+Deno.test("Windows firewall profiles count as enabled for GpoBoolean 1 and true", () => {
+  assert(anyWindowsFirewallProfileEnabled(
+    '[{"Name":"Domain","Enabled":1},{"Name":"Public","Enabled":0}]',
+  ));
+  assert(anyWindowsFirewallProfileEnabled('[{"Name":"Domain","Enabled":true}]'));
+  assert(
+    !anyWindowsFirewallProfileEnabled(
+      '[{"Name":"Domain","Enabled":0},{"Name":"Public","Enabled":false}]',
+    ),
+  );
+  assert(!anyWindowsFirewallProfileEnabled('[{"Name":"Domain","Enabled":10}]'));
 });

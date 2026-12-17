@@ -184,8 +184,10 @@ import {
   runWindowsUpdateApply,
 } from "./windows-privileged.ts";
 import {
+  anyWindowsFirewallProfileEnabled,
   installWindowsPackages,
   runFirewallSafeguard,
+  WINDOWS_BOUNCER_EXE,
   windowsCollectionFromScript,
 } from "./windows-installers.ts";
 import { enrollWindowsAgent } from "./windows-enroll.ts";
@@ -6774,7 +6776,10 @@ async function installWindowsCyberSecurityStack(
     installerPresent: async (id) => {
       if (id === "crowdsec") return /1\.8\.3/.test(await commandText("crowdsec -version", ""));
       if (id === "crowdsec-firewall-bouncer") {
-        return /0\.0\.6/.test(await commandText("cs-windows-firewall-bouncer --version", ""));
+        // The bouncer prints its version on stderr and exits non-zero.
+        return /0\.0\.6/.test(
+          await commandText(`& "${WINDOWS_BOUNCER_EXE}" --version 2>&1 | Out-String; exit 0`, ""),
+        );
       }
       return false;
     },
@@ -7312,11 +7317,21 @@ async function windowsServiceStatus(serviceNames: string[]) {
   return status === "running" ? "running" : status === "missing" ? "missing" : "stopped";
 }
 
+/** The bouncer executable at its MSI install path, which is not on the service PATH. */
+async function windowsInstalledBouncer() {
+  const path = await commandText(
+    `$path = "${WINDOWS_BOUNCER_EXE}"; if (Test-Path -LiteralPath $path) { $path }`,
+    "",
+  );
+  return path.trim() || null;
+}
+
 async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
   const crowdsec = await commandAvailable("crowdsec");
   const cscli = await commandAvailable("cscli");
   const bouncer = await commandAvailable("cs-windows-firewall-bouncer") ??
-    await commandAvailable("crowdsec-windows-firewall-bouncer");
+    await commandAvailable("crowdsec-windows-firewall-bouncer") ??
+    await windowsInstalledBouncer();
 
   const hostname = await commandText("[System.Net.Dns]::GetHostName()");
   const osName = await commandText(
@@ -7337,7 +7352,7 @@ async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
     config.commandTimeoutMs,
   );
   const anyFirewallEnabled = firewallProfiles.code === 0 &&
-    /"Enabled":true/i.test(firewallProfiles.stdout);
+    anyWindowsFirewallProfileEnabled(firewallProfiles.stdout);
   const crowdsecStatus = crowdsec || cscli
     ? await windowsServiceStatus(["crowdsec", "CrowdSec"])
     : "missing";
