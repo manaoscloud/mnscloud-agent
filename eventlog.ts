@@ -49,7 +49,10 @@ export const EMPTY_BOOKMARKS: EventLogBookmarks = {
 function validBookmarks(value: unknown): value is EventLogBookmarks {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== "Application,Security,System") return false;
+  if (
+    Object.keys(record).sort((a, b) => a.localeCompare(b)).join(",") !==
+      "Application,Security,System"
+  ) return false;
   return ["System", "Application", "Security"].every((channel) => {
     const bookmark = record[channel];
     return bookmark === null || (typeof bookmark === "string" && bookmark.length <= 4096);

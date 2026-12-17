@@ -110,7 +110,7 @@ function validateWindowsEventLogParams(params: unknown): void {
     throw new Error("Invalid parameters for host.eventlog.collect");
   }
   const value = params as Record<string, unknown>;
-  if (Object.keys(value).sort().join(",") !== "bookmarks,maxEvents") {
+  if (Object.keys(value).sort((a, b) => a.localeCompare(b)).join(",") !== "bookmarks,maxEvents") {
     throw new Error("Unexpected parameters for host.eventlog.collect");
   }
   if (
@@ -124,7 +124,10 @@ function validateWindowsEventLogParams(params: unknown): void {
     throw new Error("Invalid bookmarks for host.eventlog.collect");
   }
   const record = bookmarks as Record<string, unknown>;
-  if (Object.keys(record).sort().join(",") !== "Application,Security,System") {
+  if (
+    Object.keys(record).sort((a, b) => a.localeCompare(b)).join(",") !==
+      "Application,Security,System"
+  ) {
     throw new Error("Invalid bookmark channels for host.eventlog.collect");
   }
   for (const channel of ["System", "Application", "Security"]) {
