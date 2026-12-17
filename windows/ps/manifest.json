@@ -51,13 +51,13 @@
     {
       "id": "crowdsec-services-start",
       "file": "crowdsec-services-start.ps1",
-      "sha256": "1acbb75f7fb036cd128aacedbb80f6db50dd606e0f4b71568e2062944c4282fa",
+      "sha256": "5b39b4ded3ae8a54e281dd73d2ce914465b3540cfd07f40e5299f105e273256f",
       "params": { "confirm": { "type": "boolean" } }
     },
     {
       "id": "crowdsec-services-restart",
       "file": "crowdsec-services-restart.ps1",
-      "sha256": "8c7f5bf22609f7cf218bb647e27b284719e6dba6ae57d62866c870fcbeeef10b",
+      "sha256": "33c60f2ebb48839f4f086445e382418e5f4187f0d7e91621d583d4cb886bd3e0",
       "params": { "confirm": { "type": "boolean" } }
     },
     {
