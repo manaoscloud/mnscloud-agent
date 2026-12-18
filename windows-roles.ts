@@ -41,7 +41,9 @@ export function windowsRoleResources(json: unknown): ResourceSample[] {
     const entries = (roles as Record<string, unknown>)[sourceKey];
     if (!Array.isArray(entries)) continue;
     const seen = new Set<string>();
-    for (const entry of entries.slice(0, MAX_PER_KIND * 2)) {
+    // Ignore malformed rows without allowing an unbounded script response to reach the
+    // heartbeat. The helper already caps each kind, but keep this boundary defensive.
+    for (const entry of entries.slice(0, 256)) {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
       const record = entry as Record<string, unknown>;
       const name = boundedName(record.name);

@@ -107,11 +107,13 @@ try {
 
 try {
   $tasks=@()
-  foreach ($task in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.Enabled -and $_.TaskPath -notlike '\Microsoft\*' } | Select-Object -First 20)) {
-    $info=Get-ScheduledTaskInfo -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction Stop
-    $result=[int64]$info.LastTaskResult
-    $failed=if ($result -eq 0 -or $result -eq 0x41301 -or $result -eq 0x41303 -or $result -eq 267011) { 0 } else { 1 }
-    $tasks+=@{name=(Limit-Name "$($task.TaskPath)$($task.TaskName)");last_run_failed=$failed}
+  foreach ($task in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\Microsoft\*' } | Select-Object -First 20)) {
+    try {
+      $info=Get-ScheduledTaskInfo -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction Stop
+      $result=[int64]$info.LastTaskResult
+      $failed=if ($result -eq 0 -or $result -eq 0x41301 -or $result -eq 0x41303 -or $result -eq 267011) { 0 } else { 1 }
+      $tasks+=@{name=(Limit-Name "$($task.TaskPath)$($task.TaskName)");last_run_failed=$failed}
+    } catch {}
   }
   if ($tasks.Count -gt 0) { $roles.scheduled_tasks=@($tasks | Select-Object -First 20) }
 } catch {}
