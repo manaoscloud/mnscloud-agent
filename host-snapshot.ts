@@ -64,6 +64,7 @@ export type HostMetricsData = {
 };
 
 const MAX_NAME = 190;
+export const MAX_HOST_RESOURCES = 256;
 const finite = (value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER) =>
   typeof value === "number" && Number.isFinite(value) && value >= min && value <= max
     ? value
@@ -220,7 +221,7 @@ export function capResources(resources: ResourceSample[]): ResourceSample[] {
       ? 5
       : 6;
   return resources.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
-    .slice(0, 64).map(({ r }) => r);
+    .slice(0, MAX_HOST_RESOURCES).map(({ r }) => r);
 }
 
 export function mapHostMetrics(

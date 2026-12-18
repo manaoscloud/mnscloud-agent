@@ -40,6 +40,15 @@ bookmarks only after a successful API response, except HTTP 400, which drops the
 advances so it cannot block future collection. HTTP 404, 429, 5xx, and network failures retain the
 previous bookmarks for a later retry. Event message bodies are logged only at debug level.
 
+## Windows server-role telemetry
+
+Windows Agents collect bounded, read-only role observations at most every five minutes through the
+SYSTEM helper. The collection covers IIS sites and application pools, local SQL Server instances and
+databases, DHCP scopes, Hyper-V VMs, LocalMachine\\My certificates, enabled non-Microsoft scheduled
+tasks, and AD DS replication failures. Each successful fresh collection is normalized into host
+resources and numeric metric samples for the next heartbeat; unavailable roles are omitted and do
+not interrupt ordinary host telemetry.
+
 ## Secure Enrollment
 
 The preferred activation flow is enrollment-based. The MNSCloud API creates a single-use enrollment

@@ -54,11 +54,25 @@ Deno.test("omits a zero-total pagefile instead of emitting an invalid percentage
 });
 Deno.test("caps resources by contract priority and parses Linux processes", () => {
   const resources = Array.from(
-    { length: 70 },
+    { length: 270 },
     (_, i) => ({ kind: "cpu" as const, name: String(i), values: {} }),
   );
-  assertEquals(capResources(resources).length, 64);
+  assertEquals(capResources(resources).length, 256);
   assertEquals(parseLinuxProcesses("12 worker 2.5 100\n13 bad 1.0 nope")[0].memoryBytes, 102400);
+});
+Deno.test("caps combined base and Windows role resources at 256, retaining base resources", () => {
+  const base = Array.from(
+    { length: 64 },
+    (_, i) => ({ kind: "network" as const, name: `nic-${i}`, values: {} }),
+  );
+  const roles = Array.from(
+    { length: 240 },
+    (_, i) => ({ kind: "iis_site" as const, name: `site-${i}`, values: { up: 1 } }),
+  );
+  const capped = capResources([...base, ...roles]);
+  assertEquals(capped.length, 256);
+  assertEquals(capped.slice(0, 64).map((resource) => resource.name), base.map((r) => r.name));
+  assertEquals(capped.at(-1)?.name, "site-191");
 });
 Deno.test("parses the union of the top 20 Linux processes by CPU and memory", () => {
   const rows = Array.from(

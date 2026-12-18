@@ -105,6 +105,7 @@ Deno.test("every statically named privileged call site is in the manifest", asyn
 Deno.test("main Windows privileged call sites use manifest-compatible parameter shapes", async () => {
   const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
   const expectedShapes: Record<string, Record<string, unknown>> = {
+    "windows-roles": {},
     "crowdsec-events-alerts": { confirm: true },
     "crowdsec-events-decisions": { confirm: true },
     "crowdsec-firewall-enable": { confirm: true },

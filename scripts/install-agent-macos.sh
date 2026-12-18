@@ -342,6 +342,7 @@ main() {
   run "mkdir -p '${install_dir}' '${config_dir}' '${data_dir}' '${logs_dir}'"
   run "cp '${AGENT_SOURCE_DIR}/main.ts' '${install_dir}/main.ts'"
   run "cp '${AGENT_SOURCE_DIR}/windows-privileged.ts' '${install_dir}/windows-privileged.ts'"
+  run "cp '${AGENT_SOURCE_DIR}/windows-roles.ts' '${install_dir}/windows-roles.ts'"
   run "cp '${AGENT_SOURCE_DIR}/windows-installers.ts' '${install_dir}/windows-installers.ts'"
   run "cp '${AGENT_SOURCE_DIR}/windows-enroll.ts' '${install_dir}/windows-enroll.ts'"
   run "cp '${AGENT_SOURCE_DIR}/windows-update.ts' '${install_dir}/windows-update.ts'"

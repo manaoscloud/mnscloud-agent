@@ -183,6 +183,7 @@ import {
   runWindowsPrivileged,
   runWindowsUpdateApply,
 } from "./windows-privileged.ts";
+import { windowsRoleResources } from "./windows-roles.ts";
 import {
   anyWindowsFirewallProfileEnabled,
   installWindowsPackages,
@@ -1652,6 +1653,9 @@ export type HostMetrics = {
 let previousCpu: { total: number; idle: number } | null = null;
 let lastHostMetricsAt = 0;
 let windowsHelperWarningLogged = false;
+let windowsRolesWarningLogged = false;
+let lastWindowsRolesAt = 0;
+let cachedWindowsRoleResources: ResourceSample[] = [];
 const pabxPresenceTracker = new PabxPresenceTracker();
 // Software inventory: collected in its own lane; the heartbeat only carries the hash.
 const securityInventory = new SecurityInventory({
@@ -1769,6 +1773,7 @@ export function parseRootDisk(value: string) {
 export async function collectHostMetrics(): Promise<HostMetrics | null> {
   try {
     if (IS_WINDOWS) {
+      const roleResources = await collectWindowsRoleResources();
       try {
         const result = await runWindowsHostMetrics(10, 20_000);
         if (result.code !== 0) throw new Error(result.stderr || "Windows host helper failed");
@@ -1779,7 +1784,7 @@ export async function collectHostMetrics(): Promise<HostMetrics | null> {
         );
         return {
           ...mapped.legacy,
-          resources: mapped.resources,
+          resources: capResources([...mapped.resources, ...roleResources]),
           hostSnapshot: mapped.hostSnapshot,
           observedAt: mapped.hostSnapshot.observedAt,
         };
@@ -1798,7 +1803,11 @@ $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $o.SystemD
         15000,
       );
       if (result.code !== 0) throw new Error("Windows host metrics query failed");
-      return { ...JSON.parse(result.stdout), observedAt: new Date().toISOString() };
+      return {
+        ...JSON.parse(result.stdout),
+        ...(roleResources.length ? { resources: capResources(roleResources) } : {}),
+        observedAt: new Date().toISOString(),
+      };
     }
     if (Deno.build.os !== "linux") return null;
     const [counters, disk, network, filesystems, links, uptime, processes] = await Promise.all([
@@ -1868,6 +1877,26 @@ $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $o.SystemD
   } catch {
     log("warn", "Host metrics collection unavailable; heartbeat remains enabled.");
     return null;
+  }
+}
+
+async function collectWindowsRoleResources(): Promise<ResourceSample[]> {
+  const now = Date.now();
+  if (now - lastWindowsRolesAt < 300000) return cachedWindowsRoleResources;
+  lastWindowsRolesAt = now;
+  try {
+    const result = await runWindowsPrivileged("windows-roles", {}, 30000);
+    if (result.code !== 0) throw new Error(result.stderr || "Windows roles helper failed");
+    cachedWindowsRoleResources = windowsRoleResources(JSON.parse(result.stdout));
+    return cachedWindowsRoleResources;
+  } catch (error) {
+    if (!windowsRolesWarningLogged) {
+      windowsRolesWarningLogged = true;
+      log("warn", "Windows role collection unavailable; role resources remain absent.", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return [];
   }
 }
 

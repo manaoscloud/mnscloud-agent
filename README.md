@@ -495,13 +495,13 @@ receive it only through a released `mnscloud-db` tag and the Agent reconcile, ne
 validation. Catalog promotion never applies SQL. There is no separate persistent migration
 definition.
 
-Per-Agent active network/filesystem resources are capped at 64. New resource names beyond the cap
-require administrator review; resources are not automatically deleted. Ingestion is serialized on
-the Agent row and throttled to 30 seconds per resource. History accepts only 1,24,168 hours, groups
-on read into approximately 120 buckets per series and returns at most 2048 points for one owned
-resource. A seven-day filter bounds reads. Cleanup remains bounded per resource on ingestion;
-disconnected resources do not trigger cleanup. A global retention worker and persistent rollups
-remain future work; do not claim unlimited scale or offline-resource cleanup.
+Per-Agent active host resources (network, filesystem and Windows role resources) are capped at 256.
+New resource names beyond the cap require administrator review; resources are not automatically
+deleted. Ingestion is serialized on the Agent row and throttled to 30 seconds per resource. History
+accepts only 1,24,168 hours, groups on read into approximately 120 buckets per series and returns at
+most 2048 points for one owned resource. A seven-day filter bounds reads. Cleanup remains bounded
+per resource on ingestion; disconnected resources do not trigger cleanup. A global retention worker
+and persistent rollups remain future work; do not claim unlimited scale or offline-resource cleanup.
 
 Fleet pages contain at most 25 Agents; the App requests 12 in one SQL-backed request. Latest host
 observations older than three minutes are visibly stale; samples older than 15 minutes are omitted
