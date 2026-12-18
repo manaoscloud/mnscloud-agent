@@ -1305,7 +1305,11 @@ fn collect_child(child: &mut Child, timeout: u64) -> std::io::Result<(bool, Stri
         thread::sleep(Duration::from_millis(100));
     }
     let success = child.wait()?.success();
-    Ok((success, bounded(pipe_output(stdout)), bounded(pipe_output(stderr))))
+    Ok((
+        success,
+        bounded(pipe_output(stdout)),
+        bounded(pipe_output(stderr)),
+    ))
 }
 
 /// Reads a child pipe on its own thread, keeping at most MAX_OUTPUT + 1 bytes and discarding the
@@ -1314,7 +1318,10 @@ fn drain_pipe<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> 
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut output = Vec::new();
-        let _ = pipe.by_ref().take((MAX_OUTPUT + 1) as u64).read_to_end(&mut output);
+        let _ = pipe
+            .by_ref()
+            .take((MAX_OUTPUT + 1) as u64)
+            .read_to_end(&mut output);
         let _ = std::io::copy(&mut pipe, &mut std::io::sink());
         let _ = sender.send(output);
     });
