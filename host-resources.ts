@@ -1,6 +1,21 @@
 /** Local operating-system observations; authorization remains in the API. */
 export type ResourceSample = {
-  kind: "network" | "filesystem" | "cpu" | "physical_disk" | "pagefile" | "system";
+  kind:
+    | "network"
+    | "filesystem"
+    | "cpu"
+    | "physical_disk"
+    | "pagefile"
+    | "system"
+    | "iis_site"
+    | "iis_app_pool"
+    | "sql_instance"
+    | "sql_database"
+    | "dhcp_scope"
+    | "hyperv_vm"
+    | "certificate"
+    | "scheduled_task"
+    | "ad_ds";
   name: string;
   values: Record<string, number>;
 };

@@ -1,5 +1,6 @@
 export type WindowsPrivilegedId =
   | "host.eventlog.collect"
+  | "windows-roles"
   | "windows-update-install"
   | "windows-update-search"
   | "windows-posture"
