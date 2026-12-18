@@ -1655,6 +1655,7 @@ let lastHostMetricsAt = 0;
 let windowsHelperWarningLogged = false;
 let windowsRolesWarningLogged = false;
 let lastWindowsRolesAt = 0;
+let cachedWindowsRoleResources: ResourceSample[] = [];
 const pabxPresenceTracker = new PabxPresenceTracker();
 // Software inventory: collected in its own lane; the heartbeat only carries the hash.
 const securityInventory = new SecurityInventory({
@@ -1880,12 +1881,14 @@ $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $o.SystemD
 }
 
 async function collectWindowsRoleResources(): Promise<ResourceSample[]> {
-  if (Date.now() - lastWindowsRolesAt < 300000) return [];
-  lastWindowsRolesAt = Date.now();
+  const now = Date.now();
+  if (now - lastWindowsRolesAt < 300000) return cachedWindowsRoleResources;
+  lastWindowsRolesAt = now;
   try {
     const result = await runWindowsPrivileged("windows-roles", {}, 30000);
     if (result.code !== 0) throw new Error(result.stderr || "Windows roles helper failed");
-    return windowsRoleResources(JSON.parse(result.stdout));
+    cachedWindowsRoleResources = windowsRoleResources(JSON.parse(result.stdout));
+    return cachedWindowsRoleResources;
   } catch (error) {
     if (!windowsRolesWarningLogged) {
       windowsRolesWarningLogged = true;
