@@ -15,7 +15,7 @@
     {
       "id": "windows-posture",
       "file": "windows-posture.ps1",
-      "sha256": "222b6252f8ada4bf20ab6d39bdf358aadf6f71627990a6c52aaefcea56d22023",
+      "sha256": "2cc91d8e81f3e06d79db74e1b45f4e6929eb0ab2364338820969d7ff841f7296",
       "params": {}
     },
     {
