@@ -17,7 +17,7 @@ use std::os::windows::io::FromRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
@@ -38,7 +38,7 @@ use windows::Win32::Security::{
     SID_NAME_USE, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, CreateFileW, DeleteFileW, GetFileInformationByHandle,
+    CreateDirectoryW, CreateFileW, DeleteFileW, FlushFileBuffers, GetFileInformationByHandle,
     GetFinalPathNameByHandleW, MoveFileExW, ReadFile, WriteFile, BY_HANDLE_FILE_INFORMATION,
     CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
@@ -840,6 +840,8 @@ fn handle_client(handle: HANDLE) {
         let mut written = 0_u32;
         unsafe {
             let _ = WriteFile(handle, Some(&output), Some(&mut written as *mut u32), None);
+            // DisconnectNamedPipe discards unread data: wait until the client has read the response.
+            let _ = FlushFileBuffers(handle);
             let _ = DisconnectNamedPipe(handle);
             let _ = CloseHandle(handle);
         }
@@ -1290,6 +1292,10 @@ fn execute_script(
 }
 
 fn collect_child(child: &mut Child, timeout: u64) -> std::io::Result<(bool, String, String)> {
+    // Drain both pipes while the child runs: a child that writes more than the pipe buffer
+    // (4 KiB, e.g. PowerShell progress records on stderr) blocks until the timeout kills it.
+    let stdout = child.stdout.take().map(drain_pipe);
+    let stderr = child.stderr.take().map(drain_pipe);
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
     while child.try_wait()?.is_none() {
         if std::time::Instant::now() >= deadline {
@@ -1298,17 +1304,29 @@ fn collect_child(child: &mut Child, timeout: u64) -> std::io::Result<(bool, Stri
         }
         thread::sleep(Duration::from_millis(100));
     }
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    if let Some(pipe) = child.stdout.take() {
-        pipe.take((MAX_OUTPUT + 1) as u64)
-            .read_to_end(&mut stdout)?;
-    }
-    if let Some(pipe) = child.stderr.take() {
-        pipe.take((MAX_OUTPUT + 1) as u64)
-            .read_to_end(&mut stderr)?;
-    }
-    Ok((child.wait()?.success(), bounded(stdout), bounded(stderr)))
+    let success = child.wait()?.success();
+    Ok((success, bounded(pipe_output(stdout)), bounded(pipe_output(stderr))))
+}
+
+/// Reads a child pipe on its own thread, keeping at most MAX_OUTPUT + 1 bytes and discarding the
+/// rest so the child never blocks on a full pipe.
+fn drain_pipe<R: Read + Send + 'static>(mut pipe: R) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = pipe.by_ref().take((MAX_OUTPUT + 1) as u64).read_to_end(&mut output);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        let _ = sender.send(output);
+    });
+    receiver
+}
+
+/// The drained output once the child exited; a grandchild that keeps the pipe open does not
+/// hold the response past a short grace period.
+fn pipe_output(receiver: Option<mpsc::Receiver<Vec<u8>>>) -> Vec<u8> {
+    receiver
+        .and_then(|receiver| receiver.recv_timeout(Duration::from_secs(5)).ok())
+        .unwrap_or_default()
 }
 
 fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
@@ -1999,5 +2017,31 @@ fn verify_authenticode(path: &Path, policy: &crate::SignaturePolicy) -> Result<(
         Err("MSI signature rejected: signer subject does not match policy")
     } else {
         Err("MSI signature rejected by policy")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_child_drains_output_larger_than_the_pipe_buffer() {
+        let mut child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Error.Write('e' * 20000); [Console]::Out.Write('o' * 20000)",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn powershell");
+        let started = Instant::now();
+        let (success, stdout, stderr) = collect_child(&mut child, 60).expect("collect child");
+        assert!(success);
+        assert!(started.elapsed() < Duration::from_secs(50));
+        assert_eq!(stdout.len(), 20000);
+        assert_eq!(stderr.len(), 20000);
     }
 }
