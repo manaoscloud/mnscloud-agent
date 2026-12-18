@@ -1784,7 +1784,7 @@ export async function collectHostMetrics(): Promise<HostMetrics | null> {
         );
         return {
           ...mapped.legacy,
-          resources: [...mapped.resources, ...roleResources],
+          resources: capResources([...mapped.resources, ...roleResources]),
           hostSnapshot: mapped.hostSnapshot,
           observedAt: mapped.hostSnapshot.observedAt,
         };
@@ -1805,7 +1805,7 @@ $d=Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -eq $o.SystemD
       if (result.code !== 0) throw new Error("Windows host metrics query failed");
       return {
         ...JSON.parse(result.stdout),
-        ...(roleResources.length ? { resources: roleResources } : {}),
+        ...(roleResources.length ? { resources: capResources(roleResources) } : {}),
         observedAt: new Date().toISOString(),
       };
     }
