@@ -381,6 +381,7 @@ type IniConfig = Record<string, Record<string, string>>;
 
 const IS_WINDOWS = Deno.build.os === "windows";
 const IS_MACOS = Deno.build.os === "darwin";
+export const WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS = 30_000;
 function agentOs(): AgentConfig["os"] {
   if (IS_WINDOWS) return "windows";
   if (IS_MACOS) return "macos";
@@ -5517,7 +5518,7 @@ async function commandAvailable(command: string) {
       `($cmd = Get-Command ${
         powerShellQuote(command)
       } -ErrorAction SilentlyContinue) | ForEach-Object { $_.Source }`,
-      3000,
+      WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS,
     );
     return result.code === 0 && result.stdout ? result.stdout.split(/\r?\n/)[0] || command : null;
   }
@@ -5532,7 +5533,7 @@ async function commandAvailable(command: string) {
 
 async function commandText(command: string, fallback = "") {
   if (IS_WINDOWS) {
-    const result = await runPowerShell(command, 8000);
+    const result = await runPowerShell(command, WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS);
     return result.code === 0 ? result.stdout : fallback;
   }
 
@@ -7345,7 +7346,7 @@ async function windowsServiceStatus(serviceNames: string[]) {
   const names = serviceNames.map(powerShellQuote).join(",");
   const result = await runPowerShell(
     `$names = @(${names}); $svc = Get-Service -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.Name -or $names -contains $_.DisplayName } | Select-Object -First 1; if ($svc) { $svc.Status.ToString().ToLowerInvariant() } else { 'missing' }`,
-    5000,
+    WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS,
   );
   if (result.code !== 0 || !result.stdout) return "missing";
   const status = result.stdout.trim().toLowerCase();
@@ -7385,7 +7386,7 @@ async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
   );
   const firewallProfiles = await runPowerShell(
     "Get-NetFirewallProfile | Select-Object Name,Enabled | ConvertTo-Json -Compress",
-    config.commandTimeoutMs,
+    Math.max(config.commandTimeoutMs, WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS),
   );
   const anyFirewallEnabled = firewallProfiles.code === 0 &&
     anyWindowsFirewallProfileEnabled(firewallProfiles.stdout);
