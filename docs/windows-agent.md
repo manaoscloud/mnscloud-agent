@@ -92,9 +92,9 @@ installations do not set either variable.
 
 ## Platform Windows images: first boot
 
-Platform Windows Server templates built from `mnscloud-images` at `proxmox/windows-server/`
-include `C:\Program Files\MNSCloud\Bootstrap\mnscloud-agent-firstboot.ps1`. Cloudbase-Init can
-optionally run it from per-VM user-data on first boot:
+Platform Windows Server templates built from `mnscloud-images` at `proxmox/windows-server/` include
+`C:\Program Files\MNSCloud\Bootstrap\mnscloud-agent-firstboot.ps1`. Cloudbase-Init can optionally
+run it from per-VM user-data on first boot:
 
 ```powershell
 #ps1_sysnative
@@ -109,10 +109,10 @@ optionally run it from per-VM user-data on first boot:
   -NoProxy '<OPTIONAL_NO_PROXY>'
 ```
 
-`ApiBase` must use HTTPS. The enrollment token is single-use, must never appear on the
-`msiexec` command line, and remains readable from the cloud-init drive until that drive is removed;
-remove the cloud-init drive after enrollment. An empty token skips installation. This is for
-platform Windows Server images only; customer Windows VPS images are out of scope.
+`ApiBase` must use HTTPS. The enrollment token is single-use, must never appear on the `msiexec`
+command line, and remains readable from the cloud-init drive until that drive is removed; remove the
+cloud-init drive after enrollment. An empty token skips installation. This is for platform Windows
+Server images only; customer Windows VPS images are out of scope.
 
 ## Provisional signing certificate
 
