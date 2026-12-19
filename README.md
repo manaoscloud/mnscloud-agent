@@ -146,9 +146,6 @@ The Windows bootstrap downloads and verifies the MSI, which creates or reuses
 starts them. If the enrollment command was generated from an existing offline Agent, the API returns
 that canonical Agent UUID and the installer overwrites the local UUID before starting the service.
 
-Platform Windows Server image first-boot enrollment is documented in
-[docs/windows-agent.md](docs/windows-agent.md#platform-windows-images-first-boot).
-
 The enrollment token is consumed during installation. The runtime token is stored directly on the
 server at `C:\ProgramData\MNSCloud\Agent\agent.token`.
 
