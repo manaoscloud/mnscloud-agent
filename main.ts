@@ -382,6 +382,66 @@ type IniConfig = Record<string, Record<string, string>>;
 const IS_WINDOWS = Deno.build.os === "windows";
 const IS_MACOS = Deno.build.os === "darwin";
 export const WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS = 30_000;
+export const WINDOWS_STATUS_BUDGET_MS = 45_000;
+
+export function windowsStatusCallTimeout(remainingMs: number) {
+  return Math.max(1_000, Math.min(WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS, remainingMs));
+}
+
+export function keepWindowsStatusLastKnownValue<T>(
+  currentValue: T,
+  lastKnownValue: T | undefined,
+  budgetExhausted: boolean,
+) {
+  return budgetExhausted && lastKnownValue !== undefined ? lastKnownValue : currentValue;
+}
+
+export function mergeWindowsCrowdSecSecurityEvents<T>(
+  currentValue: T,
+  lastKnownValue: T | undefined,
+  budgetExhausted: boolean,
+) {
+  return keepWindowsStatusLastKnownValue(currentValue, lastKnownValue, budgetExhausted);
+}
+
+export function deriveWindowsProtectionStatus(
+  firewallStatus: string,
+  crowdsecStatus: string,
+  bouncerStatus: string,
+  crowdsec: unknown,
+  cscli: unknown,
+  bouncer: unknown,
+) {
+  return firewallStatus === "running" &&
+      crowdsecStatus === "running" && bouncerStatus === "running"
+    ? "protected"
+    : (crowdsec || cscli) && bouncer
+    ? "partial"
+    : "unprotected";
+}
+
+export async function readWindowsStatusWithBudget<T>(
+  remainingMs: () => number,
+  fallback: T,
+  operation: (timeoutMs: number) => Promise<T>,
+  lastKnownValue?: T,
+) {
+  if (remainingMs() < 1_000) {
+    return {
+      value: keepWindowsStatusLastKnownValue(fallback, lastKnownValue, true),
+      budgetExhausted: true,
+    };
+  }
+  const value = await operation(windowsStatusCallTimeout(remainingMs()));
+  // A completed call is definitive, even when it leaves less than one second
+  // for the next call. Only a call that runs through the deadline exhausts it.
+  const budgetExhausted = remainingMs() <= 0;
+  return {
+    value: keepWindowsStatusLastKnownValue(value, lastKnownValue, budgetExhausted),
+    budgetExhausted,
+  };
+}
+
 function agentOs(): AgentConfig["os"] {
   if (IS_WINDOWS) return "windows";
   if (IS_MACOS) return "macos";
@@ -5512,13 +5572,13 @@ async function executeRuntimeUpdateJob(
   }
 }
 
-async function commandAvailable(command: string) {
+async function commandAvailable(command: string, timeoutMs = WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS) {
   if (IS_WINDOWS) {
     const result = await runPowerShell(
       `($cmd = Get-Command ${
         powerShellQuote(command)
       } -ErrorAction SilentlyContinue) | ForEach-Object { $_.Source }`,
-      WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS,
+      timeoutMs,
     );
     return result.code === 0 && result.stdout ? result.stdout.split(/\r?\n/)[0] || command : null;
   }
@@ -5531,9 +5591,13 @@ async function commandAvailable(command: string) {
   return result.code === 0 ? result.stdout.split(/\r?\n/)[0] || command : null;
 }
 
-async function commandText(command: string, fallback = "") {
+async function commandText(
+  command: string,
+  fallback = "",
+  timeoutMs = WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS,
+) {
   if (IS_WINDOWS) {
-    const result = await runPowerShell(command, WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS);
+    const result = await runPowerShell(command, timeoutMs);
     return result.code === 0 ? result.stdout : fallback;
   }
 
@@ -7260,7 +7324,7 @@ async function applyWindowsCyberSecurityProfile(
 }
 
 async function collectCyberSecurityStatus(config: AgentConfig) {
-  if (IS_WINDOWS) return await collectWindowsCyberSecurityStatus(config);
+  if (IS_WINDOWS) return await collectWindowsCyberSecurityStatus();
 
   const nft = await commandAvailable("nft");
   const crowdsec = await commandAvailable("crowdsec");
@@ -7321,32 +7385,52 @@ async function collectCyberSecurityStatus(config: AgentConfig) {
   };
 }
 
-async function collectWindowsCrowdSecSecurityEvents(config: AgentConfig) {
-  const cscli = await commandAvailable("cscli");
-  if (!cscli) return { alerts: [], decisions: [] };
+async function collectWindowsCrowdSecSecurityEvents(
+  timeoutMs: number | (() => number) = WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS,
+) {
+  const nextTimeout = () => typeof timeoutMs === "function" ? timeoutMs() : timeoutMs;
+  if (nextTimeout() < 1_000) {
+    return { alerts: [], decisions: [], budgetExhausted: true };
+  }
+  const cscli = await commandAvailable("cscli", nextTimeout());
+  if (!cscli) return { alerts: [], decisions: [], budgetExhausted: false };
+  if (nextTimeout() < 1_000) {
+    return { alerts: [], decisions: [], budgetExhausted: true };
+  }
 
   const alertsResult = await runWindowsPrivileged(
     "crowdsec-events-alerts",
     { confirm: true },
-    config.commandTimeoutMs,
+    nextTimeout(),
   );
+  if (nextTimeout() < 1_000) {
+    return {
+      alerts: parseJsonList(alertsResult.stdout),
+      decisions: [],
+      budgetExhausted: true,
+    };
+  }
   const decisionsResult = await runWindowsPrivileged(
     "crowdsec-events-decisions",
     { confirm: true },
-    config.commandTimeoutMs,
+    nextTimeout(),
   );
 
   return {
     alerts: parseJsonList(alertsResult.stdout).slice(0, 200),
     decisions: parseJsonList(decisionsResult.stdout).slice(0, 500),
+    budgetExhausted: nextTimeout() <= 0,
   };
 }
 
-async function windowsServiceStatus(serviceNames: string[]) {
+async function windowsServiceStatus(
+  serviceNames: string[],
+  timeoutMs = WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS,
+) {
   const names = serviceNames.map(powerShellQuote).join(",");
   const result = await runPowerShell(
     `$names = @(${names}); $svc = Get-Service -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.Name -or $names -contains $_.DisplayName } | Select-Object -First 1; if ($svc) { $svc.Status.ToString().ToLowerInvariant() } else { 'missing' }`,
-    WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS,
+    timeoutMs,
   );
   if (result.code !== 0 || !result.stdout) return "missing";
   const status = result.stdout.trim().toLowerCase();
@@ -7354,67 +7438,164 @@ async function windowsServiceStatus(serviceNames: string[]) {
 }
 
 /** An executable at its MSI install path: a package installed after the Agent started is not on its PATH. */
-async function windowsInstalledExe(path: string) {
+async function windowsInstalledExe(path: string, timeoutMs = WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS) {
   const found = await commandText(
     `$path = "${path}"; if (Test-Path -LiteralPath $path) { $path }`,
     "",
+    timeoutMs,
   );
   return found.trim() || null;
 }
 
-async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
-  const crowdsec = await commandAvailable("crowdsec") ??
-    await windowsInstalledExe(WINDOWS_CROWDSEC_EXE);
-  const cscli = await commandAvailable("cscli") ?? await windowsInstalledExe(WINDOWS_CSCLI_EXE);
-  const bouncer = await commandAvailable("cs-windows-firewall-bouncer") ??
-    await commandAvailable("crowdsec-windows-firewall-bouncer") ??
-    await windowsInstalledExe(WINDOWS_BOUNCER_EXE);
+let lastWindowsCyberSecurityStatus: Record<string, unknown> | undefined;
 
-  const hostname = await commandText("[System.Net.Dns]::GetHostName()");
-  const osName = await commandText(
-    "(Get-CimInstance Win32_OperatingSystem).Caption",
+async function collectWindowsCyberSecurityStatus() {
+  const deadline = Date.now() + WINDOWS_STATUS_BUDGET_MS;
+  const remainingMs = () => deadline - Date.now();
+  const previous = lastWindowsCyberSecurityStatus;
+  const keep = <T>(field: string, value: T, budgetExhausted: boolean) =>
+    keepWindowsStatusLastKnownValue(value, previous?.[field] as T | undefined, budgetExhausted);
+  const read = async <T>(fallback: T, operation: (timeoutMs: number) => Promise<T>) =>
+    await readWindowsStatusWithBudget(remainingMs, fallback, operation);
+  const readBinary = async (commands: string[], path: string) => {
+    for (const command of commands) {
+      const commandResult = await read<string | null>(
+        null,
+        (timeoutMs) => commandAvailable(command, timeoutMs),
+      );
+      if (commandResult.value || commandResult.budgetExhausted) return commandResult;
+    }
+    return await read<string | null>(
+      null,
+      async (timeoutMs) => await windowsInstalledExe(path, timeoutMs),
+    );
+  };
+
+  const crowdsecResult = await readBinary(["crowdsec"], WINDOWS_CROWDSEC_EXE);
+  const cscliResult = await readBinary(["cscli"], WINDOWS_CSCLI_EXE);
+  const bouncerResult = await readBinary([
+    "cs-windows-firewall-bouncer",
+    "crowdsec-windows-firewall-bouncer",
+  ], WINDOWS_BOUNCER_EXE);
+  const crowdsec = keep("crowdsec", crowdsecResult.value, crowdsecResult.budgetExhausted);
+  const cscli = keep("cscli", cscliResult.value, cscliResult.budgetExhausted);
+  const bouncer = keep("bouncer", bouncerResult.value, bouncerResult.budgetExhausted);
+
+  const hostnameResult = await read(
+    "",
+    (timeoutMs) => commandText("[System.Net.Dns]::GetHostName()", "", timeoutMs),
+  );
+  const osNameResult = await read(
     "Windows",
+    (timeoutMs) =>
+      commandText("(Get-CimInstance Win32_OperatingSystem).Caption", "Windows", timeoutMs),
   );
-  const osVersion = await commandText(
-    "(Get-CimInstance Win32_OperatingSystem).Version",
+  const osVersionResult = await read(
+    "",
+    (timeoutMs) => commandText("(Get-CimInstance Win32_OperatingSystem).Version", "", timeoutMs),
   );
-  const kernelVersion = await commandText(
-    "[System.Environment]::OSVersion.VersionString",
+  const kernelVersionResult = await read(
+    "",
+    (timeoutMs) => commandText("[System.Environment]::OSVersion.VersionString", "", timeoutMs),
   );
-  const privateIP = await commandText(
-    "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -First 1 -ExpandProperty IPAddress",
+  const privateIPResult = await read("", (timeoutMs) =>
+    commandText(
+      "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' } | Select-Object -First 1 -ExpandProperty IPAddress",
+      "",
+      timeoutMs,
+    ));
+  const firewallProfilesResult = await read("", async (timeoutMs) =>
+    (await runPowerShell(
+      "Get-NetFirewallProfile | Select-Object Name,Enabled | ConvertTo-Json -Compress",
+      timeoutMs,
+    )).stdout);
+  const firewallProfiles = keep(
+    "firewallProfiles",
+    firewallProfilesResult.value,
+    firewallProfilesResult.budgetExhausted,
   );
-  const firewallProfiles = await runPowerShell(
-    "Get-NetFirewallProfile | Select-Object Name,Enabled | ConvertTo-Json -Compress",
-    Math.max(config.commandTimeoutMs, WINDOWS_POWERSHELL_STATUS_TIMEOUT_MS),
+  const anyFirewallEnabled = anyWindowsFirewallProfileEnabled(firewallProfiles);
+  const crowdsecStatusResult = crowdsec || cscli
+    ? await read(
+      "missing",
+      (timeoutMs) => windowsServiceStatus(["crowdsec", "CrowdSec"], timeoutMs),
+    )
+    : { value: "missing", budgetExhausted: false };
+  const bouncerStatusResult = bouncer
+    ? await read("missing", (timeoutMs) =>
+      windowsServiceStatus([
+        "cs-windows-firewall-bouncer",
+        "crowdsec-windows-firewall-bouncer",
+        "CrowdSec Windows Firewall Bouncer",
+      ], timeoutMs))
+    : { value: "missing", budgetExhausted: false };
+  const crowdsecStatus = keep(
+    "crowdsecStatus",
+    crowdsecStatusResult.value,
+    crowdsecStatusResult.budgetExhausted,
   );
-  const anyFirewallEnabled = firewallProfiles.code === 0 &&
-    anyWindowsFirewallProfileEnabled(firewallProfiles.stdout);
-  const crowdsecStatus = crowdsec || cscli
-    ? await windowsServiceStatus(["crowdsec", "CrowdSec"])
-    : "missing";
-  const bouncerStatus = bouncer
-    ? await windowsServiceStatus([
-      "cs-windows-firewall-bouncer",
-      "crowdsec-windows-firewall-bouncer",
-      "CrowdSec Windows Firewall Bouncer",
-    ])
-    : "missing";
-  const firewallStatus = anyFirewallEnabled ? "running" : "stopped";
-  const protectionStatus = firewallStatus === "running" &&
-      crowdsecStatus === "running" && bouncerStatus === "running"
-    ? "protected"
-    : (crowdsec || cscli) && bouncer
-    ? "partial"
-    : "unprotected";
-  const securityEvents = await collectWindowsCrowdSecSecurityEvents(config);
+  const bouncerStatus = keep(
+    "bouncerStatus",
+    bouncerStatusResult.value,
+    bouncerStatusResult.budgetExhausted,
+  );
+  const firewallStatusResult = anyFirewallEnabled ? "running" : "stopped";
+  const firewallStatus = keep(
+    "firewallStatus",
+    firewallStatusResult,
+    firewallProfilesResult.budgetExhausted,
+  );
+  const mergedCrowdsec = crowdsecResult.budgetExhausted
+    ? keep("crowdsec", crowdsec, true)
+    : crowdsec;
+  const mergedCscli = cscliResult.budgetExhausted ? keep("cscli", cscli, true) : cscli;
+  const mergedBouncer = bouncerResult.budgetExhausted ? keep("bouncer", bouncer, true) : bouncer;
+  const protectionStatus = deriveWindowsProtectionStatus(
+    firewallStatus,
+    crowdsecStatus,
+    bouncerStatus,
+    mergedCrowdsec,
+    mergedCscli,
+    mergedBouncer,
+  );
+  let securityEvents = {
+    alerts: (previous?.crowdsecAlerts as unknown[]) ?? [],
+    decisions: (previous?.crowdsecDecisions as unknown[]) ?? [],
+  };
+  let crowdSecEventsBudgetExhausted = false;
+  if (remainingMs() >= 1_000 && (mergedCscli || mergedCrowdsec)) {
+    const eventsResult = await read(
+      securityEvents,
+      async () => {
+        const collected = await collectWindowsCrowdSecSecurityEvents(() =>
+          windowsStatusCallTimeout(remainingMs())
+        );
+        crowdSecEventsBudgetExhausted = collected.budgetExhausted;
+        return { alerts: collected.alerts, decisions: collected.decisions };
+      },
+    );
+    securityEvents = mergeWindowsCrowdSecSecurityEvents(
+      eventsResult.value,
+      previous
+        ? {
+          alerts: previous.crowdsecAlerts as unknown[],
+          decisions: previous.crowdsecDecisions as unknown[],
+        }
+        : undefined,
+      eventsResult.budgetExhausted || crowdSecEventsBudgetExhausted,
+    );
+  }
 
-  return {
-    hostname,
-    privateIP,
-    osName,
-    osVersion,
-    kernelVersion,
+  const result = {
+    hostname: keep("hostname", hostnameResult.value, hostnameResult.budgetExhausted),
+    privateIP: keep("privateIP", privateIPResult.value, privateIPResult.budgetExhausted),
+    osName: keep("osName", osNameResult.value, osNameResult.budgetExhausted),
+    osVersion: keep("osVersion", osVersionResult.value, osVersionResult.budgetExhausted),
+    kernelVersion: keep(
+      "kernelVersion",
+      kernelVersionResult.value,
+      kernelVersionResult.budgetExhausted,
+    ),
     firewallBackend: "windows-firewall",
     firewallStatus,
     crowdsecStatus,
@@ -7422,9 +7603,11 @@ async function collectWindowsCyberSecurityStatus(config: AgentConfig) {
     protectionStatus,
     crowdsecAlerts: securityEvents.alerts,
     crowdsecDecisions: securityEvents.decisions,
-    binaries: { crowdsec, cscli, bouncer },
-    firewallProfiles: firewallProfiles.stdout,
+    binaries: { crowdsec: mergedCrowdsec, cscli: mergedCscli, bouncer: mergedBouncer },
+    firewallProfiles,
   };
+  lastWindowsCyberSecurityStatus = result;
+  return result;
 }
 
 /** Package manager of this Linux host, from the installed tools (never from the platform). */
