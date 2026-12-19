@@ -34,9 +34,9 @@ version override remains an operator decision and must respect the other service
   with Agent 1.0.234 or newer: Windows Server 2022 and 2025 (WN program, 2026-12), Windows 10 Pro
   22H2 (build 19045), and Windows 11 Pro 26H2 (build 26300). Windows 10 Pro and Windows 11 Pro
   verification was completed 2026-12-19. Verification covered install, telemetry, Event Log, default
-  rules, Cyber inventory/posture/Defender/Windows Update simulation, CrowdSec with the Windows Firewall
-  bouncer, and self-update; on Windows 11, Smart App Control was off or in evaluation mode. Windows
-  Server 2019 and Windows 10/11 Enterprise are listed but not yet verified.
+  rules, Cyber inventory/posture/Defender/Windows Update simulation, CrowdSec with the Windows
+  Firewall bouncer, and self-update; on Windows 11, Smart App Control was off or in evaluation mode.
+  Windows Server 2019 and Windows 10/11 Enterprise are listed but not yet verified.
 - Other systems are experimental and must be documented as best-effort only.
 
 ## Required Naming

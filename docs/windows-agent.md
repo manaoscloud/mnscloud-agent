@@ -13,16 +13,16 @@ Verified on real hosts with Agent 1.0.234 or newer:
 
 - Windows Server 2022 and 2025 (WN program, 2026-12)
 - Windows 10 Pro 22H2 (build 19045; verified 2026-12-19)
-- Windows 11 Pro 26H2 (build 26300; verified 2026-12-19 with Smart App Control off or in
-  evaluation mode)
+- Windows 11 Pro 26H2 (build 26300; verified 2026-12-19 with Smart App Control off or in evaluation
+  mode)
 
 Verification covered install, telemetry, Event Log, default rules, Cyber inventory/posture/Defender/
-Windows Update simulation, CrowdSec with the Windows Firewall bouncer, and self-update. Windows Server
-2019 and Windows 10/11 Enterprise are listed but not yet verified.
+Windows Update simulation, CrowdSec with the Windows Firewall bouncer, and self-update. Windows
+Server 2019 and Windows 10/11 Enterprise are listed but not yet verified.
 
 Windows 11 was verified with Smart App Control off or in evaluation mode. With Smart App Control On,
-Windows blocks Agent binaries signed with the current provisional certificate, including new installs
-and updates, until the definitive code-signing certificate is in place.
+Windows blocks Agent binaries signed with the current provisional certificate, including new
+installs and updates, until the definitive code-signing certificate is in place.
 
 Install from an elevated PowerShell prompt with `scripts\install-agent-windows.ps1`, or use
 `msiexec /i mnscloud-agent-<version>-windows-x64.msi /qn APIBASE=... ENROLLMENTTOKEN=...`. The same

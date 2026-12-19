@@ -389,9 +389,9 @@ is a native MSI service pair. Verified on real hosts with Agent 1.0.234 or newer
 2022 and 2025 (WN program, 2026-12), Windows 10 Pro 22H2 (build 19045), and Windows 11 Pro 26H2
 (build 26300). Windows 10 Pro and Windows 11 Pro verification was completed 2026-12-19. Verification
 covered install, telemetry, Event Log, default rules, Cyber inventory/posture/Defender/Windows
-Update simulation, CrowdSec with the Windows Firewall bouncer, and self-update; Windows 11 also
-used Smart App Control off or in evaluation mode. Windows Server 2019 and Windows 10/11 Enterprise
-are listed but not yet verified.
+Update simulation, CrowdSec with the Windows Firewall bouncer, and self-update; Windows 11 also used
+Smart App Control off or in evaluation mode. Windows Server 2019 and Windows 10/11 Enterprise are
+listed but not yet verified.
 
 Windows hosts use these implemented capabilities:
 
@@ -436,8 +436,8 @@ Supported Windows systems:
 
 - Windows Server 2022/2025 (verified on real hosts in the WN program, 2026-12)
 - Windows 10 Pro 22H2 (build 19045; verified 2026-12-19)
-- Windows 11 Pro 26H2 (build 26300; verified 2026-12-19 with Smart App Control off or in
-  evaluation mode)
+- Windows 11 Pro 26H2 (build 26300; verified 2026-12-19 with Smart App Control off or in evaluation
+  mode)
 - Windows Server 2019 and Windows 10/11 Enterprise (listed, not yet verified)
 
 Other Linux distributions or Windows editions are experimental. They may work when the required
