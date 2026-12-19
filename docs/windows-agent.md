@@ -90,6 +90,30 @@ reason through `/fail`. The mock endpoint is selected only by the CI test enviro
 `MNSCLOUD_WINDOWS_UPDATE_TEST_MODE=1` and `MNSCLOUD_WINDOWS_UPDATE_TEST_BASE_URL`; production MSI
 installations do not set either variable.
 
+## Platform Windows images: first boot
+
+Platform Windows Server templates built from `mnscloud-images` at `proxmox/windows-server/`
+include `C:\Program Files\MNSCloud\Bootstrap\mnscloud-agent-firstboot.ps1`. Cloudbase-Init can
+optionally run it from per-VM user-data on first boot:
+
+```powershell
+#ps1_sysnative
+& 'C:\Program Files\MNSCloud\Bootstrap\mnscloud-agent-firstboot.ps1' `
+  -ApiBase 'https://<API_BASE_HOST>' `
+  -EnrollmentToken '<ONE_TIME_ENROLLMENT_TOKEN>' `
+  -AgentVersion 'v<AGENT_VERSION>' `
+  -SignerThumbprint '<SIGNER_THUMBPRINT>' `
+  -SignerSubject '<OPTIONAL_SIGNER_SUBJECT>' `
+  -InstallLabel '<VM_LABEL>' `
+  -Proxy '<OPTIONAL_HTTPS_PROXY>' `
+  -NoProxy '<OPTIONAL_NO_PROXY>'
+```
+
+`ApiBase` must use HTTPS. The enrollment token is single-use, must never appear on the
+`msiexec` command line, and remains readable from the cloud-init drive until that drive is removed;
+remove the cloud-init drive after enrollment. An empty token skips installation. This is for
+platform Windows Server images only; customer Windows VPS images are out of scope.
+
 ## Provisional signing certificate
 
 Until the organization buys a publicly trusted code signing certificate, releases are signed with a
