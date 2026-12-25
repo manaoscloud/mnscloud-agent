@@ -1270,7 +1270,6 @@ STORAGE_COUNTS = (('/var/backups', re.compile(r'^schema-reconcile-\w{8,64}$', re
                   ('/var/lib/mnscloud/app/web-releases', re.compile(r'^\d{12}-\d{12}-[0-9A-Za-z.+_-]{1,64}[.]files$', re.ASCII)))
 STORAGE_BUDGET_SECONDS = 30
 SWAPS_FILE = '/proc/swaps'
-STORAGE_ROOT = '/'
 STORAGE_CHECKOUT_ROOT = '/opt/mnscloud'
 HOUSEKEEPING_STATE = '/var/lib/mnscloud/agent/housekeeping.json'
 
@@ -1314,23 +1313,17 @@ def storage_counts():
 
 
 def storage_swap_files():
-    """Bytes held by swap files on the root filesystem (4.13); partitions hold no root space."""
+    """Bytes of swap files (4.13), from the Size column (KiB) of /proc/swaps; partitions are skipped.
+    No path read from the file is ever opened or stat'ed."""
     total = 0
     try:
         lines = Path(SWAPS_FILE).read_text(encoding='utf-8')[:8192].splitlines()[1:]
     except OSError:
         return 'UNAVAILABLE'
-    root = os.stat(STORAGE_ROOT).st_dev
     for line in lines:
         fields = line.split()
-        if len(fields) < 2 or fields[1] != 'file':
-            continue
-        try:
-            info = os.lstat(fields[0])
-        except OSError:
-            continue
-        if stat.S_ISREG(info.st_mode) and info.st_dev == root:
-            total += info.st_blocks * 512
+        if len(fields) >= 5 and fields[-4] == 'file' and fields[-3].isdecimal():
+            total += int(fields[-3]) * 1024
     return total
 
 

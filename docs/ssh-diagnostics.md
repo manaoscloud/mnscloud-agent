@@ -470,8 +470,8 @@ The bouncer journal carries no API key; its configuration file stays unreadable.
 
 Version 4.13 (2026-12-25, task `diag-storage-containerd`) adds `/var/lib/containerd` (Docker 29
 keeps image layers in the containerd snapshotter, not under `/var/lib/docker`) and `/usr` to the
-measured directories, and `swapFileBytes`: on-disk bytes of the swap files of `/proc/swaps` that sit
-on the root filesystem (partitions are skipped; `UNAVAILABLE` without `/proc/swaps`). With these the
+measured directories, and `swapFileBytes`: the summed Size of the `file` entries of `/proc/swaps`
+(partitions are skipped, no listed path is opened; `UNAVAILABLE` without `/proc/swaps`). With these the
 measured directories explain most of the `df` usage of a platform server.
 
 Version 4.7 (2026-11-27, task `release-storage-r1`) adds `storage` so release retention can be

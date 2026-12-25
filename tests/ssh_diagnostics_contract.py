@@ -755,15 +755,14 @@ class StorageContract(unittest.TestCase):
         self.assertEqual(result['housekeepingLastRunAt'], 1700000000000)
         self.assertNotIn('chunk-a.js', json.dumps(result))
 
-    def test_storage_counts_root_swap_files_only(self):
+    def test_storage_counts_swap_files_only(self):
         with tempfile.TemporaryDirectory() as root:
-            swap = Path(root) / 'swapfile'
-            swap.write_bytes(b'z' * 8192)
             swaps = Path(root) / 'swaps'
-            swaps.write_text('Filename Type Size Used Priority\n'
-                             f'{swap} file 8 0 -2\n/dev/sda2 partition 1024 0 -3\n{Path(root) / "gone"} file 8 0 -4\n')
-            with patch.object(collector, 'SWAPS_FILE', str(swaps)), patch.object(collector, 'STORAGE_ROOT', root):
-                self.assertGreaterEqual(collector.storage_swap_files(), 8192)
+            swaps.write_text('Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+                             '/swapfile                               file\t\t2097148\t\t63488\t\t-2\n'
+                             '/dev/sda2                               partition\t1024\t\t0\t\t-3\n')
+            with patch.object(collector, 'SWAPS_FILE', str(swaps)):
+                self.assertEqual(collector.storage_swap_files(), 2097148 * 1024)
             with patch.object(collector, 'SWAPS_FILE', str(Path(root) / 'missing')):
                 self.assertEqual(collector.storage_swap_files(), 'UNAVAILABLE')
 
