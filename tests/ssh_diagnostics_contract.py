@@ -218,7 +218,7 @@ class DiagnosticsContract(unittest.TestCase):
         with patch.object(collector, 'run', side_effect=OSError), \
                 patch.object(collector, 'trusted_read', side_effect=OSError):
             result = collector.versions()
-        self.assertEqual(result['diagnostics'], '4.12')
+        self.assertEqual(result['diagnostics'], '4.13')
         for key in ('rtpengine-daemon', 'coturn', 'clickhouse-server', 'vector', 'pdns-server', 'pdns-recursor',
                     'dnsdist', 'dns_checkout_version', 'access-gateway_checkout_version', 'media_checkout_version',
                     'turn_checkout_version', 'logs_checkout_version',
@@ -754,6 +754,21 @@ class StorageContract(unittest.TestCase):
         self.assertEqual(result['counts'], {str(backups): 1})
         self.assertEqual(result['housekeepingLastRunAt'], 1700000000000)
         self.assertNotIn('chunk-a.js', json.dumps(result))
+
+    def test_storage_counts_swap_files_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            swaps = Path(root) / 'swaps'
+            swaps.write_text('Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+                             '/swapfile                               file\t\t2097148\t\t63488\t\t-2\n'
+                             '/dev/sda2                               partition\t1024\t\t0\t\t-3\n')
+            with patch.object(collector, 'SWAPS_FILE', str(swaps)):
+                self.assertEqual(collector.storage_swap_files(), 2097148 * 1024)
+            with patch.object(collector, 'SWAPS_FILE', str(Path(root) / 'missing')):
+                self.assertEqual(collector.storage_swap_files(), 'UNAVAILABLE')
+
+    def test_storage_measures_container_images_and_system(self):
+        self.assertIn('/var/lib/containerd', collector.STORAGE_DIRS)
+        self.assertIn('/usr', collector.STORAGE_DIRS)
 
     def test_storage_is_registered_everywhere(self):
         self.assertIn('storage', collector.OPERATIONS)

@@ -21,7 +21,7 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-DIAGNOSTICS_VERSION = '4.12'
+DIAGNOSTICS_VERSION = '4.13'
 DIAGNOSTICS_USER = 'mns-diagnostics'
 CONFIG_DIR = Path('/etc/mnscloud')
 FILES = ('api', 'app', 'nginx', 'workers', 'rabbitmq', 'db', 'authentication', 'openvault', 'logs', 'dns',
@@ -1263,12 +1263,13 @@ def log_usage():
 # accumulate, so retention can be verified without a shell. Only sizes and counts, never names.
 STORAGE_DIRS = ('/var/www/mnscloud-app', '/var/lib/mnscloud/app/web-releases', '/opt/mnscloud/mnscloud-db-releases',
                 '/opt/mnscloud/runtime-kit', '/opt/mnscloud/webapps', '/var/lib/mnscloud/agent/runtime-packages',
-                '/var/backups', '/var/lib/docker', '/var/lib/mnscloud', '/var/cache/apt/archives', '/root/.cache/deno',
-                '/var/log')
+                '/var/backups', '/var/lib/docker', '/var/lib/containerd', '/var/lib/mnscloud', '/var/cache/apt/archives',
+                '/root/.cache/deno', '/var/log', '/usr')
 STORAGE_COUNTS = (('/var/backups', re.compile(r'^schema-reconcile-\w{8,64}$', re.ASCII)),
                   ('/opt/mnscloud/mnscloud-db-releases', re.compile(r'^[A-Za-z0-9._-]{1,128}$')),
                   ('/var/lib/mnscloud/app/web-releases', re.compile(r'^\d{12}-\d{12}-[0-9A-Za-z.+_-]{1,64}[.]files$', re.ASCII)))
 STORAGE_BUDGET_SECONDS = 30
+SWAPS_FILE = '/proc/swaps'
 STORAGE_CHECKOUT_ROOT = '/opt/mnscloud'
 HOUSEKEEPING_STATE = '/var/lib/mnscloud/agent/housekeeping.json'
 
@@ -1311,6 +1312,21 @@ def storage_counts():
     return counts
 
 
+def storage_swap_files():
+    """Bytes of swap files (4.13), from the Size column (KiB) of /proc/swaps; partitions are skipped.
+    No path read from the file is ever opened or stat'ed."""
+    total = 0
+    try:
+        lines = Path(SWAPS_FILE).read_text(encoding='utf-8')[:8192].splitlines()[1:]
+    except OSError:
+        return 'UNAVAILABLE'
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 5 and fields[-4] == 'file' and fields[-3].isdecimal():
+            total += int(fields[-3]) * 1024
+    return total
+
+
 def housekeeping_last_run():
     try:
         state = json.loads(Path(HOUSEKEEPING_STATE).read_text(encoding='utf-8')[:4096])
@@ -1328,7 +1344,8 @@ def storage():
     return {'diagnostics': DIAGNOSTICS_VERSION,
             'filesystem': {'path': '/', 'totalBytes': info.f_blocks * info.f_frsize,
                            'availableBytes': info.f_bavail * info.f_frsize},
-            'directories': directories, 'checkouts': storage_checkouts(deadline), 'counts': storage_counts(),
+            'directories': directories, 'swapFileBytes': storage_swap_files(),
+            'checkouts': storage_checkouts(deadline), 'counts': storage_counts(),
             'housekeepingLastRunAt': housekeeping_last_run()}
 
 STAT_NAME = re.compile(r'[a-z_]{1,32}:[a-z0-9_]{1,64}')
