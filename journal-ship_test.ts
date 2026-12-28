@@ -56,146 +56,155 @@ Deno.test("journal config is fail-closed and masks journal messages", () => {
   assert(output.frame.includes("password=[REDACTED]"));
 });
 
-Deno.test("fake journalctl is read with a persisted cursor and sent to a local TLS server", async () => {
-  const dir = await Deno.makeTempDir({ prefix: "mnscloud-journal-test-" });
-  const keyPath = `${dir}/key.pem`;
-  const caKeyPath = `${dir}/ca-key.pem`;
-  const caPath = `${dir}/ca.pem`;
-  const csrPath = `${dir}/server.csr`;
-  const extPath = `${dir}/server-ext.cnf`;
-  const certPath = `${dir}/cert.pem`;
-  const caGenerated = await new Deno.Command("openssl", {
-    args: [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-keyout",
-      caKeyPath,
-      "-out",
-      caPath,
-      "-subj",
-      "/CN=MNSCloud test CA",
-      "-addext",
-      "basicConstraints=critical,CA:TRUE",
-      "-addext",
-      "keyUsage=critical,keyCertSign,cRLSign",
-    ],
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  assertEquals(caGenerated.code, 0, new TextDecoder().decode(caGenerated.stderr));
-  const csrGenerated = await new Deno.Command("openssl", {
-    args: [
-      "req",
-      "-new",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      keyPath,
-      "-out",
-      csrPath,
-      "-subj",
-      "/CN=localhost",
-    ],
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  assertEquals(csrGenerated.code, 0, new TextDecoder().decode(csrGenerated.stderr));
-  await Deno.writeTextFile(
-    extPath,
-    "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n",
-  );
-  const leafGenerated = await new Deno.Command("openssl", {
-    args: [
-      "x509",
-      "-req",
-      "-in",
-      csrPath,
-      "-CA",
-      caPath,
-      "-CAkey",
-      caKeyPath,
-      "-CAcreateserial",
-      "-days",
-      "1",
-      "-out",
-      certPath,
-      "-extfile",
+Deno.test({
+  name: "fake journalctl is read with a persisted cursor and sent to a local TLS server",
+  // journald shipping is Linux only; the fixture needs a POSIX shell journalctl and openssl.
+  ignore: Deno.build.os !== "linux",
+  fn: async () => {
+    const dir = await Deno.makeTempDir({ prefix: "mnscloud-journal-test-" });
+    const keyPath = `${dir}/key.pem`;
+    const caKeyPath = `${dir}/ca-key.pem`;
+    const caPath = `${dir}/ca.pem`;
+    const csrPath = `${dir}/server.csr`;
+    const extPath = `${dir}/server-ext.cnf`;
+    const certPath = `${dir}/cert.pem`;
+    const caGenerated = await new Deno.Command("openssl", {
+      args: [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-keyout",
+        caKeyPath,
+        "-out",
+        caPath,
+        "-subj",
+        "/CN=MNSCloud test CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(caGenerated.code, 0, new TextDecoder().decode(caGenerated.stderr));
+    const csrGenerated = await new Deno.Command("openssl", {
+      args: [
+        "req",
+        "-new",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        keyPath,
+        "-out",
+        csrPath,
+        "-subj",
+        "/CN=localhost",
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(csrGenerated.code, 0, new TextDecoder().decode(csrGenerated.stderr));
+    await Deno.writeTextFile(
       extPath,
-    ],
-    stdout: "piped",
-    stderr: "piped",
-  }).output();
-  assertEquals(leafGenerated.code, 0, new TextDecoder().decode(leafGenerated.stderr));
-  const caPem = await Deno.readTextFile(caPath);
-  const caDer = Uint8Array.from(
-    atob(caPem.replace(/-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s/g, "")),
-    (item) => item.charCodeAt(0),
-  );
-  const digest = await crypto.subtle.digest("SHA-256", caDer);
-  const fingerprint = [...new Uint8Array(digest)].map((item) => item.toString(16).padStart(2, "0"))
-    .join("");
-  let listener: Deno.TlsListener;
-  try {
-    listener = Deno.listenTls({
-      hostname: "127.0.0.1",
-      port: 0,
-      cert: await Deno.readTextFile(certPath),
-      key: await Deno.readTextFile(keyPath),
-    });
-  } catch (error) {
-    if (error instanceof Deno.errors.PermissionDenied) {
-      console.warn("Skipping local TLS listener: network binding is unavailable in this sandbox.");
-      await Deno.remove(dir, { recursive: true });
-      return;
-    }
-    throw error;
-  }
-  const port = (listener.addr as Deno.NetAddr).port;
-  const received = new Promise<string>((resolve, reject) => {
-    listener.accept().then(async (conn) => {
-      try {
-        const buffer = new Uint8Array(8192);
-        const count = await conn.read(buffer);
-        conn.close();
-        listener.close();
-        resolve(new TextDecoder().decode(buffer.subarray(0, count ?? 0)));
-      } catch (error) {
-        reject(error);
+      "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n",
+    );
+    const leafGenerated = await new Deno.Command("openssl", {
+      args: [
+        "x509",
+        "-req",
+        "-in",
+        csrPath,
+        "-CA",
+        caPath,
+        "-CAkey",
+        caKeyPath,
+        "-CAcreateserial",
+        "-days",
+        "1",
+        "-out",
+        certPath,
+        "-extfile",
+        extPath,
+      ],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(leafGenerated.code, 0, new TextDecoder().decode(leafGenerated.stderr));
+    const caPem = await Deno.readTextFile(caPath);
+    const caDer = Uint8Array.from(
+      atob(caPem.replace(/-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s/g, "")),
+      (item) => item.charCodeAt(0),
+    );
+    const digest = await crypto.subtle.digest("SHA-256", caDer);
+    const fingerprint = [...new Uint8Array(digest)].map((item) =>
+      item.toString(16).padStart(2, "0")
+    )
+      .join("");
+    let listener: Deno.TlsListener;
+    try {
+      listener = Deno.listenTls({
+        hostname: "127.0.0.1",
+        port: 0,
+        cert: await Deno.readTextFile(certPath),
+        key: await Deno.readTextFile(keyPath),
+      });
+    } catch (error) {
+      if (error instanceof Deno.errors.PermissionDenied) {
+        console.warn(
+          "Skipping local TLS listener: network binding is unavailable in this sandbox.",
+        );
+        await Deno.remove(dir, { recursive: true });
+        return;
       }
-    }).catch(reject);
-  });
-  const journalPath = `${dir}/journalctl`;
-  const journalLine = JSON.stringify({
-    PRIORITY: 5,
-    MESSAGE: "password=s3cret",
-    SYSTEMD_UNIT: "mnscloud-api.service",
-    __CURSOR: "cursor-2",
-  });
-  await Deno.writeTextFile(journalPath, `#!/bin/sh\nprintf '%s\\n' '${journalLine}'\n`);
-  await Deno.chmod(journalPath, 0o755);
-  const cursorPath = `${dir}/cursor`;
-  await Deno.writeTextFile(cursorPath, "cursor-1\n");
-  const output = await shipJournalSourceOnce(
-    source({ nodeAddress: "localhost", nodePort: port, caPem, caFingerprint: fingerprint }),
-    cursorPath,
-    { command: journalPath },
-  );
-  const frame = await received;
-  assertEquals(output.sent, 1);
-  assert(
-    frame.startsWith(
-      `${new TextEncoder().encode(frame.slice(frame.indexOf(":") + 1)).byteLength}:`,
-    ),
-  );
-  assert(frame.includes("password=[REDACTED]"));
-  assertEquals(await Deno.readTextFile(cursorPath), "cursor-2\n");
-  await Deno.remove(dir, { recursive: true });
+      throw error;
+    }
+    const port = (listener.addr as Deno.NetAddr).port;
+    const received = new Promise<string>((resolve, reject) => {
+      listener.accept().then(async (conn) => {
+        try {
+          const buffer = new Uint8Array(8192);
+          const count = await conn.read(buffer);
+          conn.close();
+          listener.close();
+          resolve(new TextDecoder().decode(buffer.subarray(0, count ?? 0)));
+        } catch (error) {
+          reject(error);
+        }
+      }).catch(reject);
+    });
+    const journalPath = `${dir}/journalctl`;
+    const journalLine = JSON.stringify({
+      PRIORITY: 5,
+      MESSAGE: "password=s3cret",
+      SYSTEMD_UNIT: "mnscloud-api.service",
+      __CURSOR: "cursor-2",
+    });
+    await Deno.writeTextFile(journalPath, `#!/bin/sh\nprintf '%s\\n' '${journalLine}'\n`);
+    await Deno.chmod(journalPath, 0o755);
+    const cursorPath = `${dir}/cursor`;
+    await Deno.writeTextFile(cursorPath, "cursor-1\n");
+    const output = await shipJournalSourceOnce(
+      source({ nodeAddress: "localhost", nodePort: port, caPem, caFingerprint: fingerprint }),
+      cursorPath,
+      { command: journalPath },
+    );
+    const frame = await received;
+    assertEquals(output.sent, 1);
+    assert(
+      frame.startsWith(
+        `${new TextEncoder().encode(frame.slice(frame.indexOf(":") + 1)).byteLength}:`,
+      ),
+    );
+    assert(frame.includes("password=[REDACTED]"));
+    assertEquals(await Deno.readTextFile(cursorPath), "cursor-2\n");
+    await Deno.remove(dir, { recursive: true });
+  },
 });
 
 Deno.test("CA fingerprint mismatch fails before opening TLS", async () => {
