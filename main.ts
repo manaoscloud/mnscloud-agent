@@ -94,6 +94,7 @@ import {
   runtimeReconcileProductAvailable,
 } from "./runtime-reconcile.ts";
 import { LOGS_REFRESH_JOB_TYPE, runLogsRefresh } from "./logs-refresh.ts";
+import { fetchJournalConfig, JOURNAL_SHIP_CAPABILITY, JournalShipManager } from "./journal-ship.ts";
 import {
   denoProbeDeps,
   DNS_PROBE_CAPABILITY,
@@ -525,6 +526,8 @@ export async function ispEdgeEnabled(
 }
 
 async function applyRuntimeCapabilities(config: AgentConfig) {
+  config.capabilities[JOURNAL_SHIP_CAPABILITY] = !IS_WINDOWS && !IS_MACOS &&
+    (await commandAvailable("journalctl")) !== null;
   config.capabilities["mnscloud.filesystem.transfer.v1"] = !IS_WINDOWS &&
     await isExecutableFile("/usr/bin/python3") &&
     await isExecutableFile("/opt/mnscloud/agent/filesystem-transfer.py");
@@ -1734,6 +1737,11 @@ const securityInventory = new SecurityInventory({
 // Runtime updates and housekeeping of one product never overlap (storage-guard.ts).
 const productLocks = new ProductLocks();
 const HOUSEKEEPING_STATE_FILE = "/var/lib/mnscloud/agent/housekeeping.json";
+let journalShippingMetrics: { sent: number; dropped: number; errors: number } = {
+  sent: 0,
+  dropped: 0,
+  errors: 0,
+};
 
 /** Installed runtime products whose updates this Agent runs (Linux only). */
 async function installedRuntimeProducts(config: AgentConfig) {
@@ -2201,6 +2209,7 @@ async function performHeartbeat(
         }))
         : undefined,
       openvaultStatus: openvaultStatus ?? undefined,
+      journalShipping: journalShippingMetrics,
       privateAddresses: hostAddresses?.addresses,
       publicIpv6Addresses: hostAddresses?.publicIpv6,
     });
@@ -9466,6 +9475,8 @@ async function main() {
       clearTimeout(timer);
     }
   }, (level, message, extra) => log(level, message, extra));
+  const journalShipManager = new JournalShipManager(config.agentTokenFile);
+  let lastJournalConfig = 0;
   const housekeepingCycle = new HousekeepingCycle({
     products: () => installedRuntimeProducts(config),
     extra: () => schemaArtifactsHousekeeping(config),
@@ -9531,6 +9542,26 @@ async function main() {
       // The API long-poll already waited for work; an older API answers at once (normal interval).
       () => jobLongPoll ? 1000 : Math.max(1000, config.pollIntervalMs),
       reportError("jobs"),
+    ),
+    runLane(
+      async () => {
+        if (!config.capabilities[JOURNAL_SHIP_CAPABILITY]) return;
+        const now = Date.now();
+        if (now < lastJournalConfig) return;
+        const agentToken = await optionalRead(config.agentTokenFile);
+        if (!agentToken) return;
+        const journalConfig = await fetchJournalConfig(
+          config.apiBase,
+          agentToken,
+          agentUUID,
+          config.requestTimeoutMs,
+        );
+        await journalShipManager.apply(journalConfig);
+        journalShippingMetrics = journalShipManager.stats();
+        lastJournalConfig = now + 60_000 + Math.floor((Math.random() * 20_000) - 10_000);
+      },
+      1000,
+      reportError("journal shipper"),
     ),
     // Daily (24 h + jitter) retention of every installed runtime product (Linux runtime hosts).
     ...(IS_WINDOWS || IS_MACOS ? [] : [
