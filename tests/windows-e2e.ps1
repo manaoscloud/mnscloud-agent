@@ -94,7 +94,11 @@ function Write-E2EDiagnostics {
   }
   Write-Host '::endgroup::'
 }
+# Self-hosted Windows builders (local CI mode) are much slower than GitHub-hosted runners: the first
+# heartbeat waits for the Windows status collection, which takes about a minute there.
+$WaitScale = if ($env:MNSCLOUD_E2E_WAIT_SCALE) { [double]$env:MNSCLOUD_E2E_WAIT_SCALE } else { 3 }
 function Wait-Until([scriptblock]$Condition, [int]$Seconds = 60) {
+  $Seconds = [int]($Seconds * $WaitScale)
   $until = (Get-Date).AddSeconds($Seconds)
   do { if (& $Condition) { return }; Start-Sleep -Seconds 2 } while ((Get-Date) -lt $until)
   Write-E2EDiagnostics
