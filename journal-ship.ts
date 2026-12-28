@@ -161,11 +161,11 @@ export function maskJournalMessage(message: string, agentToken = "") {
   return masked
     .replace(/(bearer|basic)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [REDACTED]")
     .replace(
-      /((?:["']?)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)(?:["']?\s*[:=]\s*)(["']))[^"']*\2/gi,
+      /((?:["']?)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?token|client[_-]?secret|authorization)(?:["']?\s*[:=]\s*)(["']))[^"']*\2/gi,
       "$1[REDACTED]$2",
     )
     .replace(
-      /((?:["']?)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)(?:["']?\s*[:=]\s*))([^\s,;}]*)/gi,
+      /((?:["']?)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?token|client[_-]?secret|authorization)(?:["']?\s*[:=]\s*))([^\s,;}]*)/gi,
       "$1[REDACTED]",
     )
     .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, "[REDACTED_KEY]");
@@ -207,23 +207,19 @@ export function journalEntryToFrame(
 }
 
 async function caFingerprint(caPem: string) {
-  const values = [new TextEncoder().encode(caPem)];
   const body = caPem.replace(/-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s/g, "");
   try {
-    values.push(Uint8Array.from(atob(body), (item) => item.charCodeAt(0)));
-  } catch { /* Malformed certificate data is rejected by TLS. */ }
-  const fingerprints: string[] = [];
-  for (const value of values) {
-    const digest = await crypto.subtle.digest("SHA-256", value);
-    fingerprints.push(
-      [...new Uint8Array(digest)].map((item) => item.toString(16).padStart(2, "0")).join(""),
-    );
+    const der = Uint8Array.from(atob(body), (item) => item.charCodeAt(0));
+    const digest = await crypto.subtle.digest("SHA-256", der);
+    return [...new Uint8Array(digest)].map((item) => item.toString(16).padStart(2, "0")).join("");
+  } catch {
+    /* Malformed certificate data is rejected by TLS. */
+    return "";
   }
-  return fingerprints;
 }
 
 async function verifiedConnect(source: JournalSourceConfig, deps: JournalShipperDeps) {
-  if (!(await caFingerprint(source.caPem)).includes(source.caFingerprint)) {
+  if (await caFingerprint(source.caPem) !== source.caFingerprint) {
     throw new Error("Logs node CA fingerprint mismatch.");
   }
   const connect = deps.connectTls ??

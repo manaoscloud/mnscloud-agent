@@ -59,8 +59,12 @@ Deno.test("journal config is fail-closed and masks journal messages", () => {
 Deno.test("fake journalctl is read with a persisted cursor and sent to a local TLS server", async () => {
   const dir = await Deno.makeTempDir({ prefix: "mnscloud-journal-test-" });
   const keyPath = `${dir}/key.pem`;
+  const caKeyPath = `${dir}/ca-key.pem`;
+  const caPath = `${dir}/ca.pem`;
+  const csrPath = `${dir}/server.csr`;
+  const extPath = `${dir}/server-ext.cnf`;
   const certPath = `${dir}/cert.pem`;
-  const generated = await new Deno.Command("openssl", {
+  const caGenerated = await new Deno.Command("openssl", {
     args: [
       "req",
       "-x509",
@@ -70,20 +74,70 @@ Deno.test("fake journalctl is read with a persisted cursor and sent to a local T
       "-days",
       "1",
       "-keyout",
-      keyPath,
+      caKeyPath,
       "-out",
-      certPath,
+      caPath,
       "-subj",
-      "/CN=localhost",
+      "/CN=MNSCloud test CA",
       "-addext",
-      "subjectAltName=DNS:localhost,IP:127.0.0.1",
+      "basicConstraints=critical,CA:TRUE",
+      "-addext",
+      "keyUsage=critical,keyCertSign,cRLSign",
     ],
     stdout: "piped",
     stderr: "piped",
   }).output();
-  assertEquals(generated.code, 0, new TextDecoder().decode(generated.stderr));
-  const caPem = await Deno.readTextFile(certPath);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(caPem));
+  assertEquals(caGenerated.code, 0, new TextDecoder().decode(caGenerated.stderr));
+  const csrGenerated = await new Deno.Command("openssl", {
+    args: [
+      "req",
+      "-new",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyPath,
+      "-out",
+      csrPath,
+      "-subj",
+      "/CN=localhost",
+    ],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assertEquals(csrGenerated.code, 0, new TextDecoder().decode(csrGenerated.stderr));
+  await Deno.writeTextFile(
+    extPath,
+    "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n",
+  );
+  const leafGenerated = await new Deno.Command("openssl", {
+    args: [
+      "x509",
+      "-req",
+      "-in",
+      csrPath,
+      "-CA",
+      caPath,
+      "-CAkey",
+      caKeyPath,
+      "-CAcreateserial",
+      "-days",
+      "1",
+      "-out",
+      certPath,
+      "-extfile",
+      extPath,
+    ],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assertEquals(leafGenerated.code, 0, new TextDecoder().decode(leafGenerated.stderr));
+  const caPem = await Deno.readTextFile(caPath);
+  const caDer = Uint8Array.from(
+    atob(caPem.replace(/-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s/g, "")),
+    (item) => item.charCodeAt(0),
+  );
+  const digest = await crypto.subtle.digest("SHA-256", caDer);
   const fingerprint = [...new Uint8Array(digest)].map((item) => item.toString(16).padStart(2, "0"))
     .join("");
   let listener: Deno.TlsListener;
@@ -91,7 +145,7 @@ Deno.test("fake journalctl is read with a persisted cursor and sent to a local T
     listener = Deno.listenTls({
       hostname: "127.0.0.1",
       port: 0,
-      cert: caPem,
+      cert: await Deno.readTextFile(certPath),
       key: await Deno.readTextFile(keyPath),
     });
   } catch (error) {
@@ -211,7 +265,7 @@ Deno.test("token bucket drops events beyond the configured rate", async () => {
   const result = await shipJournalSourceOnce(
     source({
       rateLimit: 1,
-      caFingerprint: "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126",
+      caFingerprint: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf",
     }),
     "/tmp/mnscloud-no-cursor",
     {
@@ -275,7 +329,7 @@ Deno.test("manager does nothing for an unchanged revision and stops children for
   const configured = {
     revision: "r1",
     sources: [
-      source({ caFingerprint: "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126" }),
+      source({ caFingerprint: "8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf" }),
     ],
   };
   assertEquals(await manager.apply(configured), true);
