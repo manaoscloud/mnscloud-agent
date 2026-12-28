@@ -138,11 +138,15 @@ it.
 
 ### Custody
 
-The PFX and its password are kept in three places, all written only by the user:
+The private key exists only in three places, all written by the user (no copy on the workspace host
+since 2026-12-28; only the public certificate is kept there):
 
-1. The platform secret vault in the PROD App (master context, System › Cyber Security › Secrets),
-   stored in OpenVault: secret `Agent Windows signing certificate EB9526A3`, type PEM certificate
-   (certificate and private key; the App checks that they match). This is the durable copy.
+1. The platform secret vault in the PROD App (master context, Sistema › Cyber Security › Segredos),
+   stored in OpenVault: secret `Agent Windows signing certificate`, platform account `MNSCLOUD` on
+   server `SRV-OPENVAULT-PROD1`, type PEM certificate (certificate and private key; the App checks
+   that they match and shows the expiry, 2029-12-27). This is the durable copy, saved 2026-12-28.
+   Create platform secret accounts from Sistema › Cyber Security › Contas de segredos: the inline
+   "Nova conta de segredos" of the secret form posted to the tenant route until that App fix.
 2. The `release` snapshot of the local CI Windows builder
    (`scripts/ops/ci-secret.sh dev SIGN_PFX_BASE64
    --windows` and `SIGN_PFX_PASSWORD`; `mnscloud`
