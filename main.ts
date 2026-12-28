@@ -2209,7 +2209,6 @@ async function performHeartbeat(
         }))
         : undefined,
       openvaultStatus: openvaultStatus ?? undefined,
-      journalShipping: journalShippingMetrics,
       privateAddresses: hostAddresses?.addresses,
       publicIpv6Addresses: hostAddresses?.publicIpv6,
     });
@@ -9476,7 +9475,13 @@ async function main() {
     }
   }, (level, message, extra) => log(level, message, extra));
   const journalShipManager = new JournalShipManager(config.agentTokenFile);
+  if (!IS_WINDOWS) {
+    Deno.addSignalListener("SIGTERM", () => journalShipManager.close());
+    Deno.addSignalListener("SIGINT", () => journalShipManager.close());
+  }
   let lastJournalConfig = 0;
+  let journalConfigBackoffMs = 60_000;
+  let journalConfigFailureStep = 0;
   const housekeepingCycle = new HousekeepingCycle({
     products: () => installedRuntimeProducts(config),
     extra: () => schemaArtifactsHousekeeping(config),
@@ -9550,15 +9555,38 @@ async function main() {
         if (now < lastJournalConfig) return;
         const agentToken = await optionalRead(config.agentTokenFile);
         if (!agentToken) return;
-        const journalConfig = await fetchJournalConfig(
-          config.apiBase,
-          agentToken,
-          agentUUID,
-          config.requestTimeoutMs,
-        );
-        await journalShipManager.apply(journalConfig);
-        journalShippingMetrics = journalShipManager.stats();
-        lastJournalConfig = now + 60_000 + Math.floor((Math.random() * 20_000) - 10_000);
+        try {
+          const journalConfig = await fetchJournalConfig(
+            config.apiBase,
+            agentToken,
+            agentUUID,
+            config.requestTimeoutMs,
+          );
+          await journalShipManager.apply(journalConfig);
+          journalShippingMetrics = journalShipManager.stats();
+          log("debug", "Journal shipper stats.", journalShippingMetrics);
+          if (journalConfig.unavailable) {
+            journalShipManager.close();
+            lastJournalConfig = now + 15 * 60_000;
+            journalConfigBackoffMs = 15 * 60_000;
+            if (journalConfigFailureStep !== 15 * 60_000) {
+              log("warn", "Journal config route is unavailable; journal shipping is stopped.");
+              journalConfigFailureStep = 15 * 60_000;
+            }
+            return;
+          }
+          journalConfigBackoffMs = 60_000;
+          journalConfigFailureStep = 0;
+          lastJournalConfig = now + 60_000 + Math.floor((Math.random() * 20_000) - 10_000);
+        } catch (error) {
+          const retryInMs = journalConfigBackoffMs;
+          lastJournalConfig = now + retryInMs;
+          journalConfigBackoffMs = Math.min(retryInMs * 2, 15 * 60_000);
+          if (journalConfigFailureStep !== retryInMs) {
+            log("warn", "Journal config fetch failed; retrying with backoff.", String(error));
+            journalConfigFailureStep = retryInMs;
+          }
+        }
       },
       1000,
       reportError("journal shipper"),

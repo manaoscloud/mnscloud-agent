@@ -21,6 +21,7 @@ export type JournalSourceConfig = {
 type JournalConfigResponse = {
   revision: string;
   sources: JournalSourceConfig[];
+  unavailable?: boolean;
 };
 
 type JournalEntry = {
@@ -220,6 +221,15 @@ export async function shipJournalSourceOnce(
   const conn = await verifiedConnect(source, deps);
   const child = spawn(deps.command ?? "journalctl", args);
   const reader = child.stdout.getReader();
+  const abort = () => {
+    try {
+      conn.close();
+    } catch { /* already closed */ }
+    try {
+      child.kill("SIGTERM");
+    } catch { /* already exited */ }
+  };
+  signal?.addEventListener("abort", abort, { once: true });
   const decoder = new TextDecoder();
   let pending = "";
   let tokenCount = source.rateLimit;
@@ -276,6 +286,7 @@ export async function shipJournalSourceOnce(
   } catch {
     stats.errors++;
   } finally {
+    signal?.removeEventListener("abort", abort);
     reader.releaseLock();
     try {
       conn.close();
@@ -304,7 +315,7 @@ export async function fetchJournalConfig(
       },
       signal: controller.signal,
     });
-    if (response.status === 404) return { revision: "", sources: [] };
+    if (response.status === 404) return { revision: "", sources: [], unavailable: true };
     if (!response.ok) throw new Error(`Journal config returned HTTP ${response.status}.`);
     return parseJournalConfig(await response.json());
   } finally {

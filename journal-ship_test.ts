@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
   journalEntryToFrame,
+  JournalShipManager,
   maskJournalMessage,
   parseJournalConfig,
   shipJournalSourceOnce,
@@ -97,17 +98,18 @@ Deno.test("fake journalctl is read with a persisted cursor and sent to a local T
     throw error;
   }
   const port = (listener.addr as Deno.NetAddr).port;
-  const received = new Promise<string>(async (resolve, reject) => {
-    try {
-      const conn = await listener.accept();
-      const buffer = new Uint8Array(8192);
-      const count = await conn.read(buffer);
-      conn.close();
-      listener.close();
-      resolve(new TextDecoder().decode(buffer.subarray(0, count ?? 0)));
-    } catch (error) {
-      reject(error);
-    }
+  const received = new Promise<string>((resolve, reject) => {
+    listener.accept().then(async (conn) => {
+      try {
+        const buffer = new Uint8Array(8192);
+        const count = await conn.read(buffer);
+        conn.close();
+        listener.close();
+        resolve(new TextDecoder().decode(buffer.subarray(0, count ?? 0)));
+      } catch (error) {
+        reject(error);
+      }
+    }).catch(reject);
   });
   const journalPath = `${dir}/journalctl`;
   const journalLine = JSON.stringify({
@@ -141,9 +143,7 @@ Deno.test("CA fingerprint mismatch fails before opening TLS", async () => {
   await assertRejects(
     () =>
       shipJournalSourceOnce(source({ nodeAddress: "localhost" }), "/tmp/no-cursor", {
-        connectTls: async () => {
-          throw new Error("must not connect");
-        },
+        connectTls: () => Promise.reject(new Error("must not connect")),
         spawn: () => {
           throw new Error("must not spawn");
         },
@@ -151,4 +151,134 @@ Deno.test("CA fingerprint mismatch fails before opening TLS", async () => {
     Error,
     "Logs node CA fingerprint mismatch.",
   );
+});
+
+function fakeStream(lines: string[]) {
+  let done = false;
+  return {
+    getReader() {
+      return {
+        read() {
+          if (done) return { done: true, value: undefined };
+          done = true;
+          return { done: false, value: new TextEncoder().encode(`${lines.join("\n")}\n`) };
+        },
+        releaseLock() {},
+      };
+    },
+  };
+}
+
+Deno.test("unit allow/deny and priority filters are applied", () => {
+  const filtered = source({
+    allowUnits: ["allowed.service"],
+    denyUnits: ["denied.service"],
+    minPriority: 4,
+  });
+  assertEquals(
+    journalEntryToFrame({ SYSTEMD_UNIT: "other.service", PRIORITY: 3, MESSAGE: "x" }, filtered),
+    null,
+  );
+  assertEquals(
+    journalEntryToFrame({ SYSTEMD_UNIT: "denied.service", PRIORITY: 3, MESSAGE: "x" }, filtered),
+    null,
+  );
+  assertEquals(
+    journalEntryToFrame({ SYSTEMD_UNIT: "allowed.service", PRIORITY: 5, MESSAGE: "x" }, filtered),
+    null,
+  );
+  assert(
+    journalEntryToFrame({ SYSTEMD_UNIT: "allowed.service", PRIORITY: 4, MESSAGE: "x" }, filtered),
+  );
+});
+
+Deno.test("token bucket drops events beyond the configured rate", async () => {
+  const writes: string[] = [];
+  const child = {
+    stdout: fakeStream([
+      JSON.stringify({ PRIORITY: 5, MESSAGE: "one" }),
+      JSON.stringify({ PRIORITY: 5, MESSAGE: "two" }),
+      JSON.stringify({ PRIORITY: 5, MESSAGE: "three" }),
+    ]),
+    kill() {},
+    status: Promise.resolve({ success: true }),
+  };
+  const result = await shipJournalSourceOnce(
+    source({
+      rateLimit: 1,
+      caFingerprint: "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126",
+    }),
+    "/tmp/mnscloud-no-cursor",
+    {
+      connectTls: () =>
+        Promise.resolve({
+          write(bytes: Uint8Array) {
+            writes.push(new TextDecoder().decode(bytes));
+            return Promise.resolve(bytes.length);
+          },
+          close() {},
+        } as unknown as Deno.Conn),
+      spawn: () => child as unknown as Deno.ChildProcess,
+    },
+  );
+  assertEquals(writes.length, 1);
+  assertEquals(result.sent, 1);
+  assertEquals(result.dropped, 2);
+});
+
+Deno.test("manager does nothing for an unchanged revision and stops children for empty sources", async () => {
+  let spawned = 0;
+  let killed = 0;
+  let closeCount = 0;
+  let childKilled = false;
+  let connClosed = false;
+  let finishRead: ((value: { done: boolean; value?: undefined }) => void) | undefined;
+  const child = {
+    stdout: {
+      getReader() {
+        return {
+          read: () =>
+            new Promise((resolve) => {
+              finishRead = resolve;
+            }),
+          releaseLock() {},
+        };
+      },
+    },
+    kill() {
+      if (childKilled) return;
+      childKilled = true;
+      killed++;
+      finishRead?.({ done: true });
+    },
+    status: Promise.resolve({ success: true }),
+  };
+  const manager = new JournalShipManager(`/tmp/mnscloud-manager-${crypto.randomUUID()}`, {
+    connectTls: () =>
+      Promise.resolve({
+        close() {
+          if (connClosed) return;
+          connClosed = true;
+          closeCount++;
+        },
+      } as unknown as Deno.Conn),
+    spawn: () => {
+      spawned++;
+      return child as unknown as Deno.ChildProcess;
+    },
+  });
+  const configured = {
+    revision: "r1",
+    sources: [
+      source({ caFingerprint: "6959097001d10501ac7d54c0bdb8db61420f658f2922cc26e46d536119a31126" }),
+    ],
+  };
+  assertEquals(await manager.apply(configured), true);
+  assertEquals(await manager.apply(configured), false);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assertEquals(spawned, 1);
+  await manager.apply({ revision: "r2", sources: [] });
+  assertEquals(killed, 1);
+  assertEquals(closeCount, 1);
+  manager.close();
 });
