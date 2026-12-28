@@ -1,3 +1,4 @@
+// deno-lint-ignore no-import-prefix
 import { assert, assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
   journalEntryToFrame,
@@ -9,14 +10,16 @@ import {
 
 const source = (overrides: Record<string, unknown> = {}) => ({
   sourceUUID: "11111111-1111-1111-1111-111111111111",
+  sourceAddress: "127.0.0.1",
   nodeAddress: "localhost",
-  tlsPort: 6514,
+  nodePort: 6514,
   caPem: "ca",
   caFingerprint: "a".repeat(64),
   minPriority: 6,
-  allowUnits: [],
-  denyUnits: [],
+  unitsAllow: [],
+  unitsDeny: [],
   rateLimit: 200,
+  sourceRevision: "source-r1",
   ...overrides,
 });
 
@@ -27,8 +30,8 @@ Deno.test("journal config is fail-closed and masks journal messages", () => {
   assertEquals(config.revision, "abc");
   assertEquals(config.sources.length, 1);
   assertEquals(
-    maskJournalMessage("password=s3cret Bearer abc.def token:xyz"),
-    "password=[REDACTED] Bearer [REDACTED] token=[REDACTED]",
+    maskJournalMessage('{"password":"s3cret","token":"agent-token"} Bearer abc.def', "agent-token"),
+    '{"password":[REDACTED],"token":[REDACTED]} Bearer [REDACTED]',
   );
   assertEquals(journalEntryToFrame({ PRIORITY: 7, MESSAGE: "too noisy" }, source()), null);
   assertEquals(
@@ -72,6 +75,8 @@ Deno.test("fake journalctl is read with a persisted cursor and sent to a local T
       certPath,
       "-subj",
       "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost,IP:127.0.0.1",
     ],
     stdout: "piped",
     stderr: "piped",
@@ -123,7 +128,7 @@ Deno.test("fake journalctl is read with a persisted cursor and sent to a local T
   const cursorPath = `${dir}/cursor`;
   await Deno.writeTextFile(cursorPath, "cursor-1\n");
   const output = await shipJournalSourceOnce(
-    source({ nodeAddress: "localhost", tlsPort: port, caPem, caFingerprint: fingerprint }),
+    source({ nodeAddress: "localhost", nodePort: port, caPem, caFingerprint: fingerprint }),
     cursorPath,
     { command: journalPath },
   );
@@ -171,8 +176,8 @@ function fakeStream(lines: string[]) {
 
 Deno.test("unit allow/deny and priority filters are applied", () => {
   const filtered = source({
-    allowUnits: ["allowed.service"],
-    denyUnits: ["denied.service"],
+    unitsAllow: ["allowed.service"],
+    unitsDeny: ["denied.service"],
     minPriority: 4,
   });
   assertEquals(

@@ -31,10 +31,10 @@ still preview support until a signed release is verified on real hosts; see `doc
 
 On Linux hosts with `journalctl`, the Agent declares `mnscloud.logs.journal.ship.v1`. It polls
 `GET /api/v1/agent/logs/journal-config` every 60 seconds (with small jitter) and applies a new
-configuration only when its `revision` changes. The API response is the complete pull contract:
-enabled sources, Logs-node address and TLS port, CA PEM and SHA-256 fingerprint, priority and unit
-filters, and the event rate limit. Missing or unavailable configuration leaves journal shipping
-stopped.
+configuration only when its `revision` changes. The API response is the complete pull contract. Each
+source contains exactly `sourceUUID`, `sourceAddress`, `nodeAddress`, `nodePort`, `caPem`,
+`caFingerprint`, `minPriority`, `unitsAllow`, `unitsDeny`, `rateLimit`, and `sourceRevision`, plus
+the top-level `revision`. Missing or unavailable configuration leaves journal shipping stopped.
 
 For each configured source the Agent follows journald JSON with a persisted cursor, masks secrets,
 applies the filters and token-bucket limit, then sends RFC5424 octet-counted messages over TLS. The

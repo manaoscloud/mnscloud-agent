@@ -4,18 +4,23 @@ export const JOURNAL_SHIP_CAPABILITY = "mnscloud.logs.journal.ship.v1";
 export const JOURNAL_CONFIG_PATH = "/agent/logs/journal-config";
 const UNIT_PATTERN = /^[A-Za-z0-9@._:-]+$/;
 const MAX_LINE_BYTES = 256 * 1024;
+const MAX_CONFIG_BYTES = 2 * 1024 * 1024;
+const MAX_SOURCES = 128;
+const MAX_CA_PEM_BYTES = 128 * 1024;
+const RFC5424_HOST_MAX = 255;
 
 export type JournalSourceConfig = {
   sourceUUID: string;
+  sourceAddress: string;
   nodeAddress: string;
-  tlsPort: number;
+  nodePort: number;
   caPem: string;
   caFingerprint: string;
   minPriority: number;
-  allowUnits: string[];
-  denyUnits: string[];
+  unitsAllow: string[];
+  unitsDeny: string[];
   rateLimit: number;
-  hostname?: string;
+  sourceRevision: string;
 };
 
 type JournalConfigResponse = {
@@ -51,6 +56,7 @@ export type JournalShipperDeps = {
   sleep?: (milliseconds: number) => Promise<void>;
   now?: () => number;
   random?: () => number;
+  agentToken?: string;
 };
 
 function asString(value: unknown, fallback = "") {
@@ -78,31 +84,36 @@ function safeUnits(value: unknown) {
 function sourceFromRecord(value: unknown): JournalSourceConfig | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
-  const sourceUUID = asString(row.sourceUUID ?? row.uuid);
-  const port = asNumber(row.tlsPort ?? row.logsNodeTlsPort, 0);
-  const minPriority = asNumber(row.minPriority ?? row.journalMinPriority, 6);
-  const rateLimit = asNumber(row.rateLimit ?? row.journalRateLimit, 200);
+  const sourceUUID = asString(row.sourceUUID);
+  const sourceAddress = asString(row.sourceAddress);
+  const port = asNumber(row.nodePort, 0);
+  const minPriority = asNumber(row.minPriority, 6);
+  const rateLimit = asNumber(row.rateLimit, 200);
   if (!sourceUUID || !/^[0-9a-fA-F-]{8,128}$/.test(sourceUUID)) return null;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   if (!Number.isInteger(minPriority) || minPriority < 0 || minPriority > 7) return null;
   if (!Number.isInteger(rateLimit) || rateLimit < 1 || rateLimit > 5000) return null;
-  const allowUnits = safeUnits(row.allowUnits ?? row.journalUnitsAllow);
-  const denyUnits = safeUnits(row.denyUnits ?? row.journalUnitsDeny);
-  const caPem = asString(row.caPem ?? row.caPEM);
-  const caFingerprint = asString(row.caFingerprint ?? row.caSha256).toLowerCase().replace(/:/g, "");
-  if (!caPem || !/^[a-f0-9]{64}$/.test(caFingerprint)) return null;
+  const allowUnits = safeUnits(row.unitsAllow);
+  const denyUnits = safeUnits(row.unitsDeny);
+  const caPem = asString(row.caPem);
+  const caFingerprint = asString(row.caFingerprint).toLowerCase().replace(/:/g, "");
+  if (
+    !sourceAddress || !caPem || new TextEncoder().encode(caPem).byteLength > MAX_CA_PEM_BYTES ||
+    !/^[a-f0-9]{64}$/.test(caFingerprint)
+  ) return null;
   try {
     return {
       sourceUUID,
-      nodeAddress: safeHost(row.nodeAddress ?? row.logsNodeAddress ?? row.address),
-      tlsPort: port,
+      sourceAddress: safeHost(sourceAddress),
+      nodeAddress: safeHost(row.nodeAddress),
+      nodePort: port,
       caPem,
       caFingerprint,
       minPriority,
-      allowUnits,
-      denyUnits,
+      unitsAllow: allowUnits,
+      unitsDeny: denyUnits,
       rateLimit,
-      hostname: asString(row.hostname) || undefined,
+      sourceRevision: asString(row.sourceRevision),
     };
   } catch {
     return null;
@@ -117,6 +128,17 @@ export function parseJournalConfig(payload: unknown): JournalConfigResponse {
     ? root.data as Record<string, unknown>
     : root;
   const rows = Array.isArray(data.sources) ? data.sources : [];
+  if (rows.length > MAX_SOURCES) throw new Error("Journal config contains too many sources.");
+  for (const row of rows) {
+    if (
+      row && typeof row === "object" && !Array.isArray(row) &&
+      typeof (row as Record<string, unknown>).caPem === "string" &&
+      new TextEncoder().encode((row as Record<string, unknown>).caPem as string).byteLength >
+        MAX_CA_PEM_BYTES
+    ) {
+      throw new Error("Journal config contains an oversized CA certificate.");
+    }
+  }
   return {
     revision: asString(data.revision),
     sources: rows.map(sourceFromRecord).filter((item): item is JournalSourceConfig =>
@@ -130,12 +152,21 @@ export function priorityOf(entry: JournalEntry) {
   return Number.isInteger(priority) ? priority : 6;
 }
 
-export function maskJournalMessage(message: string) {
-  return message
+export function maskJournalMessage(message: string, agentToken = "") {
+  let masked = message;
+  if (agentToken) {
+    const escaped = agentToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    masked = masked.replace(new RegExp(escaped, "g"), "[REDACTED]");
+  }
+  return masked
     .replace(/(bearer|basic)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [REDACTED]")
     .replace(
-      /(password|passwd|secret|token|api[_-]?key|private[_-]?key)\s*[:=]\s*[^\s,;]+/gi,
-      "$1=[REDACTED]",
+      /((?:["']?)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)(?:["']?\s*[:=]\s*)(["']))[^"']*\2/gi,
+      "$1[REDACTED]$2",
+    )
+    .replace(
+      /((?:["']?)(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)(?:["']?\s*[:=]\s*))([^\s,;}]*)/gi,
+      "$1[REDACTED]",
     )
     .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, "[REDACTED_KEY]");
 }
@@ -145,23 +176,29 @@ function timestamp(entry: JournalEntry) {
   return micros > 0 ? new Date(Math.floor(micros / 1000)).toISOString() : new Date().toISOString();
 }
 
-export function journalEntryToFrame(entry: JournalEntry, source: JournalSourceConfig) {
+export function journalEntryToFrame(
+  entry: JournalEntry,
+  source: JournalSourceConfig,
+  agentToken = "",
+) {
   const unit = asString(entry.SYSTEMD_UNIT ?? entry._SYSTEMD_UNIT);
   if (unit && !UNIT_PATTERN.test(unit)) return null;
-  if (source.allowUnits.length && !source.allowUnits.includes(unit)) return null;
-  if (source.denyUnits.includes(unit)) return null;
+  if (source.unitsAllow.length && !source.unitsAllow.includes(unit)) return null;
+  if (source.unitsDeny.includes(unit)) return null;
   if (priorityOf(entry) > source.minPriority) return null;
-  const message = maskJournalMessage(asString(entry.MESSAGE)).replace(/[\r\n]+/g, " ").slice(
-    0,
-    64 * 1024,
-  );
+  const message = maskJournalMessage(asString(entry.MESSAGE), agentToken).replace(/[\r\n]+/g, " ")
+    .slice(
+      0,
+      64 * 1024,
+    );
   const app =
     asString(entry.SYSLOG_IDENTIFIER, "mnscloud-agent").replace(/[^A-Za-z0-9_.-]/g, "_").slice(
       0,
       48,
     ) || "mnscloud-agent";
   const procid = asString(entry._PID, "-").replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 32) || "-";
-  const host = source.hostname?.replace(/[^A-Za-z0-9_.:-]/g, "_") || "-";
+  const host = source.sourceAddress.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, RFC5424_HOST_MAX) ||
+    "-";
   const frame = `<${Math.max(0, Math.min(191, priorityOf(entry)))}>1 ${
     timestamp(entry)
   } ${host} ${app} ${procid} - ${message}\n`;
@@ -193,7 +230,7 @@ async function verifiedConnect(source: JournalSourceConfig, deps: JournalShipper
     ((options: { hostname: string; port: number; caCerts: string[] }) => Deno.connectTls(options));
   return await connect({
     hostname: source.nodeAddress,
-    port: source.tlsPort,
+    port: source.nodePort,
     caCerts: [source.caPem],
   });
 }
@@ -216,85 +253,94 @@ export async function shipJournalSourceOnce(
 ): Promise<JournalShipperStats> {
   const stats: JournalShipperStats = { sent: 0, dropped: 0, errors: 0 };
   const cursor = await Deno.readTextFile(cursorPath).catch(() => "").then((value) => value.trim());
+  await Deno.chmod(cursorPath, 0o600).catch(() => undefined);
   const args = ["--follow", "--output=json", ...(cursor ? ["--after-cursor", cursor] : [])];
   const spawn = deps.spawn ?? defaultSpawn;
-  const conn = await verifiedConnect(source, deps);
-  const child = spawn(deps.command ?? "journalctl", args);
-  const reader = child.stdout.getReader();
+  let conn: Deno.Conn | undefined;
+  let child: Deno.ChildProcess | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   const abort = () => {
     try {
-      conn.close();
+      conn?.close();
     } catch { /* already closed */ }
     try {
-      child.kill("SIGTERM");
+      child?.kill("SIGTERM");
     } catch { /* already exited */ }
   };
-  signal?.addEventListener("abort", abort, { once: true });
-  const decoder = new TextDecoder();
-  let pending = "";
-  let tokenCount = source.rateLimit;
-  let tokenAt = Date.now();
   try {
-    while (!signal?.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      pending += decoder.decode(value, { stream: true });
-      if (pending.length > MAX_LINE_BYTES * 2) {
-        pending = pending.slice(-MAX_LINE_BYTES);
-        stats.dropped++;
-      }
-      let newline = pending.indexOf("\n");
-      while (newline >= 0) {
-        const line = pending.slice(0, newline).trim();
-        pending = pending.slice(newline + 1);
-        newline = pending.indexOf("\n");
-        if (!line || line.length > MAX_LINE_BYTES) {
+    conn = await verifiedConnect(source, deps);
+    child = spawn(deps.command ?? "journalctl", args);
+    reader = child.stdout.getReader();
+    signal?.addEventListener("abort", abort, { once: true });
+    const decoder = new TextDecoder();
+    let pending = "";
+    let tokenCount = source.rateLimit;
+    let tokenAt = Date.now();
+    try {
+      while (!signal?.aborted) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        pending += decoder.decode(value, { stream: true });
+        if (pending.length > MAX_LINE_BYTES * 2) {
+          pending = pending.slice(-MAX_LINE_BYTES);
           stats.dropped++;
-          continue;
         }
-        let entry: JournalEntry;
-        try {
-          const parsed = JSON.parse(line);
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            throw new Error("not object");
+        let newline = pending.indexOf("\n");
+        while (newline >= 0) {
+          const line = pending.slice(0, newline).trim();
+          pending = pending.slice(newline + 1);
+          newline = pending.indexOf("\n");
+          if (!line || line.length > MAX_LINE_BYTES) {
+            stats.dropped++;
+            continue;
           }
-          entry = parsed as JournalEntry;
-        } catch {
-          stats.dropped++;
-          continue;
-        }
-        const output = journalEntryToFrame(entry, source);
-        if (!output) continue;
-        const now = Date.now();
-        tokenCount = Math.min(
-          source.rateLimit,
-          tokenCount + ((now - tokenAt) * source.rateLimit) / 1000,
-        );
-        tokenAt = now;
-        if (tokenCount < 1) {
-          stats.dropped++;
-          continue;
-        }
-        await writeAll(conn, output.frame);
-        tokenCount--;
-        stats.sent++;
-        if (output.cursor) {
-          await Deno.writeTextFile(cursorPath, `${output.cursor}\n`, { mode: 0o600 });
+          let entry: JournalEntry;
+          try {
+            const parsed = JSON.parse(line);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              throw new Error("not object");
+            }
+            entry = parsed as JournalEntry;
+          } catch {
+            stats.dropped++;
+            continue;
+          }
+          const output = journalEntryToFrame(entry, source, deps.agentToken);
+          if (!output) continue;
+          const now = Date.now();
+          tokenCount = Math.min(
+            source.rateLimit,
+            tokenCount + ((now - tokenAt) * source.rateLimit) / 1000,
+          );
+          tokenAt = now;
+          if (tokenCount < 1) {
+            stats.dropped++;
+            continue;
+          }
+          await writeAll(conn, output.frame);
+          tokenCount--;
+          stats.sent++;
+          if (output.cursor) {
+            const tempPath = `${cursorPath}.${crypto.randomUUID()}.tmp`;
+            await Deno.writeTextFile(tempPath, `${output.cursor}\n`);
+            await Deno.chmod(tempPath, 0o600);
+            await Deno.rename(tempPath, cursorPath);
+          }
         }
       }
+    } catch {
+      stats.errors++;
     }
-  } catch {
-    stats.errors++;
   } finally {
     signal?.removeEventListener("abort", abort);
-    reader.releaseLock();
+    reader?.releaseLock();
     try {
-      conn.close();
+      conn?.close();
     } catch { /* already closed */ }
     try {
-      child.kill("SIGTERM");
+      child?.kill("SIGTERM");
     } catch { /* already exited */ }
-    await child.status.catch(() => undefined);
+    await child?.status.catch(() => undefined);
   }
   return stats;
 }
@@ -317,7 +363,11 @@ export async function fetchJournalConfig(
     });
     if (response.status === 404) return { revision: "", sources: [], unavailable: true };
     if (!response.ok) throw new Error(`Journal config returned HTTP ${response.status}.`);
-    return parseJournalConfig(await response.json());
+    const body = await response.text();
+    if (new TextEncoder().encode(body).byteLength > MAX_CONFIG_BYTES) {
+      throw new Error("Journal config response is too large.");
+    }
+    return parseJournalConfig(JSON.parse(body));
   } finally {
     clearTimeout(timer);
   }
@@ -336,19 +386,23 @@ export class JournalShipManager {
   private stop = new AbortController();
   private readonly running = new Map<string, Promise<void>>();
   private totals: JournalShipperStats = { sent: 0, dropped: 0, errors: 0 };
+  private agentToken = "";
   constructor(private readonly tokenPath: string, private readonly deps: JournalShipperDeps = {}) {}
 
-  async apply(config: JournalConfigResponse) {
+  async apply(config: JournalConfigResponse, agentToken = this.agentToken) {
     if (config.revision === this.revision) return false;
     this.revision = config.revision;
+    this.agentToken = agentToken;
     this.stop.abort();
     this.stop = new AbortController();
     for (const source of config.sources) {
       const cursorPath = journalCursorPath(this.tokenPath, source.sourceUUID);
-      await Deno.mkdir(cursorPath.slice(0, cursorPath.lastIndexOf("/")), {
+      const cursorDir = cursorPath.slice(0, cursorPath.lastIndexOf("/"));
+      await Deno.mkdir(cursorDir, {
         recursive: true,
         mode: 0o700,
       });
+      await Deno.chmod(cursorDir, 0o700);
       const task = this.run(source, cursorPath, this.stop.signal);
       this.running.set(source.sourceUUID, task);
       void task.finally(() => this.running.delete(source.sourceUUID));
@@ -361,7 +415,10 @@ export class JournalShipManager {
     while (!signal.aborted) {
       let result: JournalShipperStats;
       try {
-        result = await shipJournalSourceOnce(source, cursorPath, this.deps, signal);
+        result = await shipJournalSourceOnce(source, cursorPath, {
+          ...this.deps,
+          agentToken: this.agentToken,
+        }, signal);
       } catch {
         result = { sent: 0, dropped: 0, errors: 1 };
       }
