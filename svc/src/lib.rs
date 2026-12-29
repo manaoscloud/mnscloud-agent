@@ -545,6 +545,53 @@ pub fn valid_version(value: &str) -> bool {
         && parts.next().is_none()
 }
 
+fn parse_comparable_version(value: &str) -> Option<[u64; 3]> {
+    let mut parsed = [0_u64; 3];
+    let mut count = 0;
+    for part in value.split('.') {
+        if count == parsed.len()
+            || part.is_empty()
+            || !part.chars().all(|character| character.is_ascii_digit())
+        {
+            return None;
+        }
+        parsed[count] = part.parse().ok()?;
+        count += 1;
+    }
+    (count == parsed.len()).then_some(parsed)
+}
+
+/// Defense-in-depth check for an API-declared forward-update version.
+/// The MSI independently compares its real ProductVersion; rollback invokes the verified staged
+/// previous MSI directly and does not use this function.
+pub fn validate_forward_update_version(
+    installed_version: &str,
+    target_version: &str,
+) -> Result<(), &'static str> {
+    let installed =
+        parse_comparable_version(installed_version).ok_or("invalid installed version")?;
+    let target = parse_comparable_version(target_version).ok_or("invalid target version")?;
+    if target <= installed {
+        return Err("target version must be newer than installed version");
+    }
+    Ok(())
+}
+
+pub fn windows_update_msi_args(package: &str, log_path: &str, rollback: bool) -> Vec<String> {
+    let mut arguments = vec![
+        "/i".into(),
+        package.into(),
+        "/qn".into(),
+        "/norestart".into(),
+        "/l*v".into(),
+        log_path.into(),
+    ];
+    if rollback {
+        arguments.push("MNSCLOUD_ROLLBACK=1".into());
+    }
+    arguments
+}
+
 pub fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -996,6 +1043,43 @@ mod tests {
             r"C:\ProgramData\MNSCloud\Agent\installers\crowdsec.msi"
         ));
         assert!(!valid_package_install("powershell", r"C:\temp\x.exe"));
+    }
+
+    #[test]
+    fn forward_update_version_must_be_strictly_newer() {
+        assert_eq!(
+            validate_forward_update_version("1.2.3", "1.2.3"),
+            Err("target version must be newer than installed version")
+        );
+        assert_eq!(
+            validate_forward_update_version("1.2.4", "1.2.3"),
+            Err("target version must be newer than installed version")
+        );
+        assert!(validate_forward_update_version("1.2.3", "1.2.4").is_ok());
+    }
+
+    #[test]
+    fn forward_update_version_rejects_malformed_versions() {
+        assert_eq!(
+            validate_forward_update_version("1.2", "1.2.3"),
+            Err("invalid installed version")
+        );
+        assert_eq!(
+            validate_forward_update_version("1.2.3", "1.2"),
+            Err("invalid target version")
+        );
+        assert_eq!(
+            validate_forward_update_version("1.2.3", "1.2.x"),
+            Err("invalid target version")
+        );
+    }
+
+    #[test]
+    fn windows_update_msi_args_mark_only_rollbacks() {
+        let rollback = windows_update_msi_args("previous.msi", "update-msi.log", true);
+        let forward = windows_update_msi_args("current.msi", "update-msi.log", false);
+        assert!(rollback.iter().any(|arg| arg == "MNSCLOUD_ROLLBACK=1"));
+        assert!(!forward.iter().any(|arg| arg == "MNSCLOUD_ROLLBACK=1"));
     }
 
     #[test]
