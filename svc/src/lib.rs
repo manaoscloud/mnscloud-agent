@@ -109,6 +109,7 @@ pub struct PipeResponse {
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_OUTPUT: usize = 1024 * 1024;
 pub const MAX_RESPONSE_FRAME: usize = MAX_OUTPUT + 64 * 1024;
+pub const MAX_UPDATE_STATE_BYTES: usize = 64 * 1024;
 
 pub fn encode_pipe_frame(json: &[u8]) -> Result<Vec<u8>, &'static str> {
     if json.len() > MAX_REQUEST {
@@ -240,8 +241,18 @@ pub struct UpdateState {
     pub rollback_attempts: u8,
     #[serde(default, rename = "previousSha256")]
     pub previous_sha256: Option<String>,
+    #[serde(default, rename = "previousVersion")]
+    pub previous_version: Option<String>,
     #[serde(default)]
     pub failed: bool,
+    #[serde(default, rename = "reasonCode")]
+    pub reason_code: Option<String>,
+    #[serde(default, rename = "failureReasons")]
+    pub failure_reasons: Vec<String>,
+    #[serde(default, rename = "reasonDetail")]
+    pub reason_detail: Option<String>,
+    #[serde(default, rename = "jobUUID")]
+    pub job_uuid: Option<String>,
 }
 
 pub fn staged_dacl_needs_fix(sddl: &str) -> bool {
@@ -277,13 +288,185 @@ pub fn staged_dacl_needs_fix(sddl: &str) -> bool {
 pub enum UpdateAction {
     Wait,
     Commit,
-    Rollback,
+    Rollback(&'static str),
+}
+
+pub fn code_integrity_event_matches(event_id: u32, message: &str, install_dir: &str) -> bool {
+    if !matches!(event_id, 3033 | 3077 | 3118) {
+        return false;
+    }
+    let normalize = |value: &str| {
+        value
+            .replace('/', "\\")
+            .trim_end_matches(['\\', ' '])
+            .to_ascii_lowercase()
+    };
+    let path = normalize(install_dir);
+    let message = normalize(message);
+    message.contains(&path)
+        && (message.contains("mnscloud-agent.exe") || message.contains("mnscloud-agent-svc.exe"))
+}
+
+pub fn record_update_reason(state: &mut UpdateState, reason: &str) {
+    if !state.failure_reasons.iter().any(|item| item == reason) {
+        state.failure_reasons.push(reason.to_owned());
+    }
+    state.reason_code = Some(reason.to_owned());
+}
+
+pub const MAX_ROLLBACK_ATTEMPTS: u8 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackPlan {
+    Attempt,
+    Unavailable,
+    InvalidPackage,
+    Exhausted,
+}
+
+pub fn rollback_plan(
+    state: &UpdateState,
+    previous_exists: bool,
+    previous_verified: bool,
+) -> RollbackPlan {
+    if !previous_exists || state.previous_sha256.is_none() {
+        RollbackPlan::Unavailable
+    } else if state.rollback_attempts >= MAX_ROLLBACK_ATTEMPTS {
+        RollbackPlan::Exhausted
+    } else if !previous_verified {
+        RollbackPlan::InvalidPackage
+    } else {
+        RollbackPlan::Attempt
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RollbackOutcome {
+    Unavailable,
+    Exhausted,
+    InvalidPackage,
+    MsiFailed(String),
+    Restored {
+        file_restored: bool,
+        health_ok: bool,
+        health_version: Option<String>,
+        health_fresh: bool,
+        code_integrity_blocked: bool,
+    },
+}
+
+/// Apply facts gathered by the Windows helper to the update state. This is deliberately platform
+/// independent so Linux CI exercises every terminal and bounded-retry transition.
+pub fn apply_rollback_outcome(mut state: UpdateState, outcome: RollbackOutcome) -> UpdateState {
+    let trigger_reason = state
+        .reason_code
+        .clone()
+        .unwrap_or_else(|| "health-timeout".into());
+    record_update_reason(&mut state, &trigger_reason);
+    match outcome {
+        RollbackOutcome::Unavailable => {
+            state.pending = false;
+            state.failed = true;
+            record_update_reason(&mut state, "rollback-unavailable");
+            state.reason_detail = Some("no verified previous.msi".into());
+        }
+        RollbackOutcome::Exhausted => {
+            state.pending = false;
+            state.failed = true;
+            record_update_reason(&mut state, "rollback-failed");
+            state.reason_detail = Some("rollback attempts exhausted".into());
+        }
+        RollbackOutcome::InvalidPackage => {
+            state.rollback_attempts = state.rollback_attempts.saturating_add(1);
+            if state.rollback_attempts >= MAX_ROLLBACK_ATTEMPTS {
+                state.pending = false;
+                state.failed = true;
+                record_update_reason(&mut state, "rollback-failed");
+                state.reason_detail =
+                    Some("previous.msi hash or signature verification failed".into());
+            }
+        }
+        RollbackOutcome::MsiFailed(detail) => {
+            state.rollback_attempts = state.rollback_attempts.saturating_add(1);
+            if state.rollback_attempts >= MAX_ROLLBACK_ATTEMPTS {
+                state.pending = false;
+                state.failed = true;
+                record_update_reason(&mut state, "rollback-failed");
+                state.reason_detail = Some(detail);
+            }
+        }
+        RollbackOutcome::Restored {
+            file_restored,
+            health_ok,
+            health_version,
+            health_fresh,
+            code_integrity_blocked,
+        } => {
+            state.pending = false;
+            state.failed = true;
+            state.rollback = true;
+            state.previous_sha256 = None;
+            if !file_restored {
+                record_update_reason(&mut state, "rollback-failed");
+                state.reason_detail = Some("rollback MSI or package restore failed".into());
+            } else if code_integrity_blocked {
+                record_update_reason(&mut state, "code-integrity-blocked");
+                record_update_reason(&mut state, "rollback-failed");
+                state.reason_detail = Some("Windows also blocked the rollback version".into());
+            } else if !health_fresh
+                || !health_ok
+                || !state
+                    .previous_version
+                    .as_deref()
+                    .is_some_and(|expected| health_version.as_deref() == Some(expected))
+            {
+                record_update_reason(&mut state, "health-timeout");
+                record_update_reason(&mut state, "rollback-failed");
+                state.reason_detail = Some("rollback version failed its fresh health check".into());
+            } else {
+                state.reason_detail = Some("rolled back to the previous version".into());
+            }
+        }
+    }
+    state
+}
+
+/// Complete the result of one rollback operation. A restored previous version is still a failed
+/// update: the trigger reason remains the job failure reason and the detail explains recovery.
+pub fn complete_rollback(
+    mut state: UpdateState,
+    trigger_reason: &str,
+    msiexec_ok: bool,
+    file_restored: bool,
+    health_ok: bool,
+    health_version: Option<&str>,
+    code_integrity_blocked: bool,
+) -> UpdateState {
+    record_update_reason(&mut state, trigger_reason);
+    apply_rollback_outcome(
+        state,
+        RollbackOutcome::Restored {
+            file_restored: msiexec_ok && file_restored,
+            health_ok,
+            health_version: health_version.map(str::to_owned),
+            health_fresh: true,
+            code_integrity_blocked,
+        },
+    )
 }
 
 /// The staged current.msi is a known-good rollback package only when the last recorded update
-/// finished (committed or rolled back to a verified package), never while pending or after failing.
+/// finished (committed or restored by rollback), never while pending or after rollback failed.
 pub fn staged_current_is_known_good(state: Option<&UpdateState>) -> bool {
-    state.is_some_and(|state| !state.pending && !state.failed)
+    state.is_some_and(|state| {
+        !state.pending
+            && (!state.failed
+                || (state.rollback
+                    && !state
+                        .failure_reasons
+                        .iter()
+                        .any(|reason| reason == "rollback-failed")))
+    })
 }
 
 pub fn update_action(
@@ -291,14 +474,17 @@ pub fn update_action(
     health_version: Option<&str>,
     health_ok: bool,
     elapsed: Duration,
+    code_integrity_blocked: bool,
 ) -> UpdateAction {
     if !state.pending {
         return UpdateAction::Wait;
     }
-    if health_ok && health_version == Some(state.version.as_str()) {
+    if code_integrity_blocked {
+        UpdateAction::Rollback("code-integrity-blocked")
+    } else if health_ok && health_version == Some(state.version.as_str()) {
         UpdateAction::Commit
     } else if elapsed >= Duration::from_secs(600) {
-        UpdateAction::Rollback
+        UpdateAction::Rollback("health-timeout")
     } else {
         UpdateAction::Wait
     }
@@ -325,6 +511,201 @@ pub fn valid_version(value: &str) -> bool {
 
 pub fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsUpdateApplyParams {
+    pub msi_path: String,
+    pub sha256: String,
+    pub version: String,
+    pub job_uuid: Option<String>,
+}
+
+/// Validate the narrow parameter contract shared by the Deno client and Windows helper.
+/// Keeping this platform-independent lets Linux CI exercise the helper boundary too.
+pub fn validate_windows_update_apply_params(
+    params: &Value,
+) -> Result<WindowsUpdateApplyParams, &'static str> {
+    let Some(object) = params.as_object() else {
+        return Err("params must be object");
+    };
+    let keys = object.keys().map(String::as_str).collect::<Vec<_>>();
+    if (keys.len() != 3 && keys.len() != 4)
+        || !keys
+            .iter()
+            .all(|key| matches!(*key, "msiPath" | "sha256" | "version" | "jobUUID"))
+        || (keys.len() == 4 && !object.contains_key("jobUUID"))
+    {
+        return Err("unexpected update parameter");
+    }
+    let Some(msi_path) = object.get("msiPath").and_then(Value::as_str) else {
+        return Err("missing update parameter");
+    };
+    let Some(sha256) = object.get("sha256").and_then(Value::as_str) else {
+        return Err("missing update parameter");
+    };
+    let Some(version) = object.get("version").and_then(Value::as_str) else {
+        return Err("missing update parameter");
+    };
+    let path_bytes = msi_path.as_bytes();
+    if path_bytes.len() < 4
+        || !path_bytes[0].is_ascii_alphabetic()
+        || path_bytes[1] != b':'
+        || path_bytes[2] != b'\\'
+        || msi_path.len() > 503
+        || !msi_path.to_ascii_lowercase().ends_with(".msi")
+        || msi_path.contains('\0')
+        || msi_path.contains("..")
+    {
+        return Err("invalid MSI path");
+    }
+    if !valid_sha256(sha256)
+        || version.is_empty()
+        || version.len() > 64
+        || !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+    {
+        return Err("invalid hash or version");
+    }
+    let job_uuid = match object.get("jobUUID") {
+        None => None,
+        Some(value) => {
+            let Some(value) = value.as_str() else {
+                return Err("invalid job UUID");
+            };
+            if value.is_empty()
+                || value.len() > 128
+                || !value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                return Err("invalid job UUID");
+            }
+            Some(value.to_owned())
+        }
+    };
+    Ok(WindowsUpdateApplyParams {
+        msi_path: msi_path.to_owned(),
+        sha256: sha256.to_owned(),
+        version: version.to_owned(),
+        job_uuid,
+    })
+}
+
+pub fn validate_windows_update_state_read_params(params: &Value) -> Result<(), &'static str> {
+    if params.as_object().is_some_and(|object| object.is_empty()) {
+        Ok(())
+    } else {
+        Err("update state read params must be empty")
+    }
+}
+
+pub fn parse_update_state_bytes(bytes: &[u8]) -> Result<UpdateState, &'static str> {
+    if bytes.len() > MAX_UPDATE_STATE_BYTES {
+        return Err("update state exceeds the size limit");
+    }
+    serde_json::from_slice(bytes).map_err(|_| "invalid update state")
+}
+
+fn valid_rfc3339(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() < 20 || bytes.get(10) != Some(&b'T') {
+        return false;
+    }
+    let digit = |index: usize| bytes.get(index).is_some_and(u8::is_ascii_digit);
+    if !(0..4).all(digit)
+        || !(5..7).all(digit)
+        || !(8..10).all(digit)
+        || !(11..13).all(digit)
+        || !(14..16).all(digit)
+        || !(17..19).all(digit)
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return false;
+    }
+    let suffix = &value[19..];
+    suffix == "Z"
+        || (suffix.len() == 6
+            && matches!(suffix.as_bytes().first(), Some(b'+' | b'-'))
+            && suffix.as_bytes().get(3) == Some(&b':')
+            && suffix.as_bytes()[1..3].iter().all(u8::is_ascii_digit)
+            && suffix.as_bytes()[4..6].iter().all(u8::is_ascii_digit))
+}
+
+fn bounded_printable(value: &str, limit: usize) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(limit)
+        .collect()
+}
+
+fn known_update_reason(value: &str) -> &'static str {
+    match value {
+        "code-integrity-blocked" => "code-integrity-blocked",
+        "health-timeout" => "health-timeout",
+        "rollback-unavailable" => "rollback-unavailable",
+        "rollback-failed" => "rollback-failed",
+        _ => "unknown",
+    }
+}
+
+/// Return only the bounded update fields the unprivileged Agent needs after the helper reads the
+/// protected staging directory. A missing state is explicit so a pipe or ACL error cannot look
+/// like an absent update.
+pub fn sanitize_update_state(state: Option<&UpdateState>) -> Result<Value, &'static str> {
+    let Some(state) = state else {
+        return Ok(serde_json::json!({ "status": "none" }));
+    };
+    if state.version.len() > 64
+        || !valid_version(&state.version)
+        || state
+            .previous_version
+            .as_deref()
+            .is_some_and(|value| value.len() > 64 || !valid_version(value))
+    {
+        return Err("invalid update state version");
+    }
+    if state.job_uuid.as_deref().is_some_and(|value| {
+        value.is_empty()
+            || value.len() > 128
+            || !value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    }) {
+        return Err("invalid update state job UUID");
+    }
+    let reasons = state
+        .failure_reasons
+        .iter()
+        .take(8)
+        .map(|reason| known_update_reason(reason).to_owned())
+        .collect::<Vec<_>>();
+    let detail = state
+        .reason_detail
+        .as_deref()
+        .map(|value| bounded_printable(value, 512));
+    let mut response = serde_json::json!({
+        "status": "present",
+        "pending": state.pending,
+        "version": state.version,
+        "rollback": state.rollback,
+        "rollbackAttempts": state.rollback_attempts,
+        "previousVersion": state.previous_version,
+        "failed": state.failed,
+        "reasonCode": state.reason_code.as_deref().map(known_update_reason),
+        "failureReasons": reasons,
+        "reasonDetail": detail,
+        "jobUUID": state.job_uuid.as_deref(),
+    });
+    if valid_rfc3339(&state.started_at) {
+        response["startedAt"] = Value::String(state.started_at.to_owned());
+    }
+    Ok(response)
 }
 
 pub fn valid_package_install(id: &str, path: &str) -> bool {
@@ -545,15 +926,24 @@ mod tests {
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: None,
+            previous_version: None,
             failed: false,
+            reason_code: None,
+            failure_reasons: vec![],
+            reason_detail: None,
+            job_uuid: None,
         };
         assert_eq!(
-            update_action(&state, Some("1"), true, Duration::ZERO),
+            update_action(&state, Some("1"), true, Duration::ZERO, false),
             UpdateAction::Commit
         );
         assert_eq!(
-            update_action(&state, Some("2"), true, Duration::from_secs(600)),
-            UpdateAction::Rollback
+            update_action(&state, Some("2"), true, Duration::from_secs(600), false),
+            UpdateAction::Rollback("health-timeout")
+        );
+        assert_eq!(
+            update_action(&state, None, false, Duration::ZERO, true),
+            UpdateAction::Rollback("code-integrity-blocked")
         );
     }
 
@@ -570,6 +960,50 @@ mod tests {
             r"C:\ProgramData\MNSCloud\Agent\installers\crowdsec.msi"
         ));
         assert!(!valid_package_install("powershell", r"C:\temp\x.exe"));
+    }
+
+    #[test]
+    fn windows_update_apply_params_accept_old_and_job_uuid_forms() {
+        let old = serde_json::json!({
+            "msiPath": r"C:\ProgramData\MNSCloud\Agent\updates\agent.msi",
+            "sha256": "a".repeat(64),
+            "version": "1.2.3"
+        });
+        assert_eq!(
+            validate_windows_update_apply_params(&old).unwrap().job_uuid,
+            None
+        );
+        let with_job = serde_json::json!({
+            "msiPath": r"C:\ProgramData\MNSCloud\Agent\updates\agent.msi",
+            "sha256": "a".repeat(64),
+            "version": "1.2.3",
+            "jobUUID": "job-health-timeout"
+        });
+        assert_eq!(
+            validate_windows_update_apply_params(&with_job)
+                .unwrap()
+                .job_uuid
+                .as_deref(),
+            Some("job-health-timeout")
+        );
+    }
+
+    #[test]
+    fn windows_update_apply_params_reject_unknown_and_malformed_job_uuid() {
+        let base = serde_json::json!({
+            "msiPath": r"C:\ProgramData\MNSCloud\Agent\updates\agent.msi",
+            "sha256": "a".repeat(64),
+            "version": "1.2.3"
+        });
+        let mut unknown = base.as_object().unwrap().clone();
+        unknown.insert("extra".into(), Value::String("no".into()));
+        assert!(validate_windows_update_apply_params(&Value::Object(unknown)).is_err());
+        let mut malformed = base.as_object().unwrap().clone();
+        malformed.insert("jobUUID".into(), Value::String("bad uuid".into()));
+        assert_eq!(
+            validate_windows_update_apply_params(&Value::Object(malformed)),
+            Err("invalid job UUID")
+        );
     }
 
     #[test]
@@ -694,6 +1128,11 @@ mod tests {
         assert!(staged_current_is_known_good(Some(&state)));
         state.failed = true;
         assert!(!staged_current_is_known_good(Some(&state)));
+        state.rollback = true;
+        state.failure_reasons = vec!["code-integrity-blocked".into()];
+        assert!(staged_current_is_known_good(Some(&state)));
+        state.failure_reasons.push("rollback-failed".into());
+        assert!(!staged_current_is_known_good(Some(&state)));
         state.failed = false;
         state.pending = true;
         assert!(!staged_current_is_known_good(Some(&state)));
@@ -707,11 +1146,284 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.previous_sha256, None);
+        assert_eq!(state.reason_code, None);
+    }
+
+    #[test]
+    fn update_state_read_validates_empty_params_and_sanitizes_state() {
+        assert!(validate_windows_update_state_read_params(&serde_json::json!({})).is_ok());
+        assert!(
+            validate_windows_update_state_read_params(&serde_json::json!({"path": "x"})).is_err()
+        );
+        assert_eq!(
+            sanitize_update_state(None).unwrap(),
+            serde_json::json!({"status": "none"})
+        );
+        let state = UpdateState {
+            pending: false,
+            version: "1.2.3".into(),
+            started_at: "100".into(),
+            rollback: true,
+            rollback_attempts: 3,
+            previous_sha256: None,
+            previous_version: Some("1.2.2".into()),
+            failed: true,
+            reason_code: Some("rollback-failed".into()),
+            failure_reasons: vec!["rollback-failed".into()],
+            reason_detail: Some("x".repeat(600)),
+            job_uuid: Some("job-1".into()),
+        };
+        let sanitized = sanitize_update_state(Some(&state)).unwrap();
+        assert_eq!(sanitized["status"], "present");
+        assert_eq!(sanitized["jobUUID"], "job-1");
+        assert_eq!(sanitized["reasonDetail"].as_str().unwrap().len(), 512);
+    }
+
+    #[test]
+    fn update_state_read_rejects_oversized_or_malformed_fields() {
+        assert!(parse_update_state_bytes(&vec![b' '; MAX_UPDATE_STATE_BYTES + 1]).is_err());
+        let mut state: UpdateState = serde_json::from_str(
+            r#"{"pending":true,"version":"1.2.3","startedAt":"100","rollback":false}"#,
+        )
+        .unwrap();
+        state.version = "not-a-version".into();
+        assert!(sanitize_update_state(Some(&state)).is_err());
+        state.version = "1.2.3".into();
+        state.job_uuid = Some("not uuid!".into());
+        assert!(sanitize_update_state(Some(&state)).is_err());
     }
 
     #[test]
     fn backoff_is_bounded() {
         assert_eq!(backoff(0), Duration::from_secs(1));
         assert_eq!(backoff(20), Duration::from_secs(256));
+    }
+
+    #[test]
+    fn code_integrity_messages_match_only_agent_install_paths() {
+        let message = r"Code Integrity determined that a process (C:\Program Files\MNSCloud\Agent\mnscloud-agent.exe) attempted to load ...";
+        assert!(code_integrity_event_matches(
+            3077,
+            message,
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+        assert!(!code_integrity_event_matches(
+            3077,
+            message,
+            r"C:\Program Files\Other\Agent"
+        ));
+        assert!(!code_integrity_event_matches(
+            1000,
+            message,
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+    }
+
+    #[test]
+    fn update_reasons_persist_and_keep_the_trigger_and_rollback_failure() {
+        let mut state = UpdateState {
+            pending: true,
+            version: "1.2.3".into(),
+            started_at: "100".into(),
+            rollback: false,
+            rollback_attempts: 0,
+            previous_sha256: None,
+            previous_version: None,
+            failed: false,
+            reason_code: None,
+            failure_reasons: vec![],
+            reason_detail: None,
+            job_uuid: None,
+        };
+        record_update_reason(&mut state, "code-integrity-blocked");
+        state = apply_rollback_outcome(
+            state,
+            RollbackOutcome::MsiFailed("rollback MSI failed: exit code 1603".into()),
+        );
+        assert_eq!(state.rollback_attempts, 1);
+        assert!(state.pending && !state.failed);
+        state = apply_rollback_outcome(
+            state,
+            RollbackOutcome::MsiFailed("rollback MSI failed: exit code 1603".into()),
+        );
+        state = apply_rollback_outcome(
+            state,
+            RollbackOutcome::MsiFailed("rollback MSI failed: exit code 1603".into()),
+        );
+        assert_eq!(state.reason_code.as_deref(), Some("rollback-failed"));
+        assert_eq!(
+            state.failure_reasons,
+            ["code-integrity-blocked", "rollback-failed"]
+        );
+        let saved = serde_json::to_string(&state).unwrap();
+        let restored: UpdateState = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.failure_reasons, state.failure_reasons);
+    }
+
+    #[test]
+    fn rollback_decisions_and_outcomes_are_terminal_and_distinct() {
+        let base = || UpdateState {
+            pending: true,
+            version: "1.2.3".into(),
+            started_at: "100".into(),
+            rollback: false,
+            rollback_attempts: 0,
+            previous_sha256: Some("a".repeat(64)),
+            previous_version: Some("1.2.2".into()),
+            failed: false,
+            reason_code: None,
+            failure_reasons: vec![],
+            reason_detail: None,
+            job_uuid: None,
+        };
+
+        let mut restored = base();
+        record_update_reason(&mut restored, "code-integrity-blocked");
+        let restored = apply_rollback_outcome(
+            restored,
+            RollbackOutcome::Restored {
+                file_restored: true,
+                health_ok: true,
+                health_version: Some("1.2.2".into()),
+                health_fresh: true,
+                code_integrity_blocked: false,
+            },
+        );
+        assert!(restored.failed && restored.rollback);
+        assert_eq!(
+            restored.reason_code.as_deref(),
+            Some("code-integrity-blocked")
+        );
+        assert!(restored
+            .reason_detail
+            .as_deref()
+            .unwrap()
+            .contains("rolled back"));
+
+        let unavailable = rollback_plan(&base(), false, false);
+        assert_eq!(unavailable, RollbackPlan::Unavailable);
+
+        let mut exhausted_state = base();
+        exhausted_state.rollback_attempts = MAX_ROLLBACK_ATTEMPTS;
+        assert_eq!(
+            rollback_plan(&exhausted_state, true, true),
+            RollbackPlan::Exhausted
+        );
+
+        let mut failed = base();
+        record_update_reason(&mut failed, "code-integrity-blocked");
+        let failed = apply_rollback_outcome(
+            failed,
+            RollbackOutcome::Restored {
+                file_restored: true,
+                health_ok: true,
+                health_version: Some("1.2.2".into()),
+                health_fresh: true,
+                code_integrity_blocked: true,
+            },
+        );
+        assert_eq!(failed.reason_code.as_deref(), Some("rollback-failed"));
+        assert_eq!(
+            failed.failure_reasons,
+            ["code-integrity-blocked", "rollback-failed"]
+        );
+
+        let mut timeout = base();
+        record_update_reason(&mut timeout, "health-timeout");
+        let timeout = apply_rollback_outcome(
+            timeout,
+            RollbackOutcome::Restored {
+                file_restored: true,
+                health_ok: true,
+                health_version: Some("1.2.2".into()),
+                health_fresh: false,
+                code_integrity_blocked: false,
+            },
+        );
+        assert_eq!(timeout.reason_code.as_deref(), Some("rollback-failed"));
+        assert!(timeout.failure_reasons.contains(&"health-timeout".into()));
+    }
+
+    #[test]
+    fn rollback_transition_persists_unavailable_and_bounds_invalid_attempts() {
+        let state = || UpdateState {
+            pending: true,
+            version: "1.2.3".into(),
+            started_at: "100".into(),
+            rollback: false,
+            rollback_attempts: 0,
+            previous_sha256: Some("a".repeat(64)),
+            previous_version: Some("1.2.2".into()),
+            failed: false,
+            reason_code: Some("code-integrity-blocked".into()),
+            failure_reasons: vec!["code-integrity-blocked".into()],
+            reason_detail: None,
+            job_uuid: None,
+        };
+        let unavailable = apply_rollback_outcome(state(), RollbackOutcome::Unavailable);
+        assert!(unavailable.failed && !unavailable.pending);
+        assert_eq!(
+            unavailable.reason_code.as_deref(),
+            Some("rollback-unavailable")
+        );
+        assert!(unavailable
+            .failure_reasons
+            .contains(&"code-integrity-blocked".into()));
+
+        let mut retry = state();
+        retry.rollback_attempts = MAX_ROLLBACK_ATTEMPTS - 1;
+        let exhausted = apply_rollback_outcome(retry, RollbackOutcome::InvalidPackage);
+        assert!(exhausted.failed && !exhausted.pending);
+        assert_eq!(exhausted.reason_code.as_deref(), Some("rollback-failed"));
+    }
+
+    #[test]
+    fn update_state_response_bounds_and_validates_strings() {
+        let state = UpdateState {
+            pending: false,
+            version: "1.2.3".into(),
+            started_at: "100".into(),
+            rollback: true,
+            rollback_attempts: 3,
+            previous_sha256: None,
+            previous_version: Some("1.2.2".into()),
+            failed: true,
+            reason_code: Some("forged-reason".into()),
+            failure_reasons: vec!["forged-reason".into(), "health-timeout".into()],
+            reason_detail: Some("bad\n\u{0000} detail".into()),
+            job_uuid: Some("job_1".into()),
+        };
+        let value = sanitize_update_state(Some(&state)).unwrap();
+        assert!(value.get("startedAt").is_none());
+        assert_eq!(value["reasonCode"], "unknown");
+        assert_eq!(
+            value["failureReasons"],
+            serde_json::json!(["unknown", "health-timeout"])
+        );
+        assert_eq!(value["reasonDetail"], "bad detail");
+
+        let mut rfc3339 = state;
+        rfc3339.started_at = "2026-12-28T19:43:43Z".into();
+        let value = sanitize_update_state(Some(&rfc3339)).unwrap();
+        assert_eq!(value["startedAt"], "2026-12-28T19:43:43Z");
+    }
+
+    #[test]
+    fn update_state_response_rejects_malformed_bounded_fields() {
+        let mut state: UpdateState = serde_json::from_str(
+            r#"{"pending":false,"version":"1.2.3","startedAt":"100","rollback":false}"#,
+        )
+        .unwrap();
+        state.version = "not-a-version".into();
+        assert_eq!(
+            sanitize_update_state(Some(&state)),
+            Err("invalid update state version")
+        );
+        state.version = "1.2.3".into();
+        state.job_uuid = Some("bad uuid".into());
+        assert_eq!(
+            sanitize_update_state(Some(&state)),
+            Err("invalid update state job UUID")
+        );
     }
 }

@@ -183,6 +183,7 @@ import {
   runWindowsHostMetrics,
   runWindowsPrivileged,
   runWindowsUpdateApply,
+  runWindowsUpdateStateRead,
 } from "./windows-privileged.ts";
 import { windowsRoleResources } from "./windows-roles.ts";
 import {
@@ -195,7 +196,12 @@ import {
   windowsCollectionFromScript,
 } from "./windows-installers.ts";
 import { enrollWindowsAgent } from "./windows-enroll.ts";
-import { downloadWindowsUpdate } from "./windows-update.ts";
+import {
+  downloadWindowsUpdate,
+  waitForWindowsUpdateOutcome,
+  windowsUpdateReLeaseAction,
+  windowsUpdateTerminalOutcomeReport,
+} from "./windows-update.ts";
 import {
   byteBudget,
   captureCommand,
@@ -230,7 +236,7 @@ import {
   normalizeHostMetrics,
   parseLinuxProcesses,
 } from "./host-snapshot.ts";
-import { decideSelfUpdateOutcome } from "./self-update-outcome.ts";
+import { decideSelfUpdateOutcome, reportWindowsOutcomeOnce } from "./self-update-outcome.ts";
 import { eventLogDeps, runEventLogCycle } from "./eventlog.ts";
 type AgentConfig = {
   os: "linux" | "windows" | "macos" | "other";
@@ -453,6 +459,9 @@ const PROGRAM_DATA = Deno.env.get("ProgramData") ?? "C:\\ProgramData";
 const CONFIG_PATH = Deno.env.get("MNSCLOUD_AGENT_CONFIG") ??
   (IS_WINDOWS ? `${PROGRAM_DATA}\\MNSCloud\\Agent\\agent.conf` : "/etc/mnscloud/agent/agent.conf");
 const SELF_UPDATE_OUTCOME_PATH = "/var/lib/mnscloud/agent/self-update-result.json";
+const WINDOWS_UPDATE_OUTCOME_MARKER =
+  `${PROGRAM_DATA}\\MNSCloud\\Agent\\windows-update-outcome-reported.json`;
+let windowsUpdateStateReadWarningLogged = false;
 const CROWDSEC_LOCAL_API_LISTEN_URI = "127.0.0.1:7422";
 const CROWDSEC_LOCAL_API_URL = `http://${CROWDSEC_LOCAL_API_LISTEN_URI}/`;
 
@@ -1318,6 +1327,110 @@ async function reportSelfUpdateOutcome(
     log("info", "Agent self-update applied.", { targetRef: action.targetRef });
   }
   return action.at;
+}
+
+async function reportWindowsUpdateOutcome(
+  config: AgentConfig,
+  agentUUID: string,
+  agentToken: string,
+) {
+  if (!IS_WINDOWS || !agentToken) return false;
+  let content: string;
+  try {
+    content = await readWindowsUpdateState();
+  } catch {
+    return false;
+  }
+  const marker = await optionalRead(WINDOWS_UPDATE_OUTCOME_MARKER);
+  const report = windowsUpdateTerminalOutcomeReport(content, marker || null);
+  if (!report) {
+    return windowsUpdateOutcomeWasReported(content, marker);
+  }
+  try {
+    const reported = await reportWindowsOutcomeOnce(
+      report.jobUUID,
+      () => optionalRead(WINDOWS_UPDATE_OUTCOME_MARKER),
+      (value) => Deno.writeTextFile(WINDOWS_UPDATE_OUTCOME_MARKER, value),
+      () => Deno.remove(WINDOWS_UPDATE_OUTCOME_MARKER).catch(() => undefined),
+      async () => {
+        if (report.failed) {
+          await jsonRequest(config, `/agent/jobs/${report.jobUUID}/fail`, agentToken, agentUUID, {
+            jobType: "runtime.update",
+            errorCode: report.reasonCode,
+            message: report.message,
+          });
+        } else {
+          await jsonRequest(
+            config,
+            `/agent/jobs/${report.jobUUID}/complete`,
+            agentToken,
+            agentUUID,
+            {
+              jobType: "runtime.update",
+              result: { product: "mnscloud-agent", message: report.message },
+            },
+          );
+        }
+      },
+    );
+    if (reported === null) {
+      return windowsUpdateOutcomeWasReported(
+        content,
+        await optionalRead(WINDOWS_UPDATE_OUTCOME_MARKER),
+      );
+    }
+    log(
+      report.failed ? "error" : "info",
+      report.failed
+        ? "Windows update failed after restart."
+        : "Windows update completed after restart.",
+      report,
+    );
+    return true;
+  } catch (error) {
+    log("warn", "Windows update outcome could not be reported yet.", String(error));
+    return false;
+  }
+}
+
+async function readWindowsUpdateState() {
+  try {
+    const content = await runWindowsUpdateStateRead();
+    windowsUpdateStateReadWarningLogged = false;
+    return content;
+  } catch (error) {
+    if (!windowsUpdateStateReadWarningLogged) {
+      log("warn", "Windows update state is not readable; will retry.", String(error));
+      windowsUpdateStateReadWarningLogged = true;
+    }
+    throw error;
+  }
+}
+
+function windowsUpdateOutcomeWasReported(content: string, marker: string) {
+  try {
+    const state = JSON.parse(content) as {
+      failed?: boolean;
+      pending?: boolean;
+      rollback?: boolean;
+      jobUUID?: unknown;
+    };
+    if (
+      typeof state.jobUUID !== "string" || state.pending === true ||
+      (state.failed !== true && state.rollback !== true && state.pending !== false)
+    ) return false;
+    let markerJobUUID = marker.trim();
+    try {
+      const parsed = JSON.parse(marker) as { status?: unknown; jobUUID?: unknown };
+      if (parsed.status !== "reported" || typeof parsed.jobUUID !== "string") return false;
+      markerJobUUID = parsed.jobUUID;
+    } catch {
+      // Legacy Agents stored only the reported job UUID.
+    }
+    return markerJobUUID === state.jobUUID;
+  } catch {
+    return false;
+  }
 }
 
 function bearerHeaders(token: string, agentUUID: string) {
@@ -5323,13 +5436,40 @@ async function scheduleMacosAgentUpdate(config: AgentConfig, targetRef: string) 
 async function scheduleWindowsAgentUpdate(
   _config: AgentConfig,
   targetRef: string,
+  jobUUID: string,
 ) {
   const updatesDir = `${PROGRAM_DATA}\\MNSCloud\\Agent\\updates`;
   await downloadWindowsUpdate(targetRef, updatesDir, {
     privileged: (_id: string, params: Record<string, unknown>, timeout: number) =>
       runWindowsUpdateApply(params, timeout),
+    jobUUID,
   });
-  return { code: 0, stdout: "Windows MSI update handed to helper.", stderr: "" };
+  const state = await waitForWindowsUpdateOutcome(
+    targetRef.replace(/^v/, ""),
+    11 * 60 * 1000,
+    runWindowsUpdateStateRead,
+  );
+  if (state && "stateReaderError" in state) {
+    const message =
+      `Windows update state could not be read before timeout: ${state.stateReaderError}`;
+    log("warn", message, { jobUUID });
+    return { code: 0, stdout: "", stderr: message, deferred: true, stateReaderError: true };
+  }
+  if (!state) {
+    return { code: 0, stdout: "", stderr: "", deferred: true };
+  }
+  if (state.failed || state.rollback) {
+    const reason = state.reasonCode ?? "windows-update-failed";
+    const details = state.failureReasons?.join(", ");
+    const detail = state.reasonDetail ? ` (${state.reasonDetail})` : "";
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `${reason}: ${details ?? "windows update failed"}${detail}`,
+      windowsUpdateState: state,
+    };
+  }
+  return { code: 0, stdout: "Windows MSI update completed and health was verified.", stderr: "" };
 }
 
 async function executeRuntimeUpdateJob(
@@ -5357,6 +5497,25 @@ async function executeRuntimeUpdateJob(
     if (targetVersion && targetRef !== `v${targetVersion}`) {
       throw new Error("Runtime update target version/ref mismatch.");
     }
+    if (IS_WINDOWS && product === "mnscloud-agent") {
+      let updateState: string;
+      try {
+        updateState = await readWindowsUpdateState();
+      } catch {
+        return;
+      }
+      const reLeaseAction = windowsUpdateReLeaseAction(updateState, job.jobUUID);
+      if (reLeaseAction === "pending") {
+        log("info", "Windows update was re-leased while still pending; leaving it in progress.", {
+          jobUUID: job.jobUUID,
+        });
+        return;
+      }
+      if (reLeaseAction === "terminal") {
+        await reportWindowsUpdateOutcome(config, agentUUID, agentToken);
+        return;
+      }
+    }
     await reportJobProgress(
       config,
       job.jobUUID,
@@ -5374,7 +5533,7 @@ async function executeRuntimeUpdateJob(
     let housekeeping: HousekeepingReport | null = null;
     if (product === "mnscloud-agent") {
       scheduled = true;
-      if (IS_WINDOWS) result = await scheduleWindowsAgentUpdate(config, targetRef);
+      if (IS_WINDOWS) result = await scheduleWindowsAgentUpdate(config, targetRef, job.jobUUID);
       else if (IS_MACOS) result = await scheduleMacosAgentUpdate(config, targetRef);
       else result = await scheduleLinuxAgentUpdate(config, job.jobUUID, targetRef);
     } else {
@@ -5479,6 +5638,18 @@ async function executeRuntimeUpdateJob(
       );
     };
 
+    if ("deferred" in result && result.deferred) {
+      log("info", "Windows update outcome deferred to the next Agent start.", {
+        jobUUID: job.jobUUID,
+        targetRef,
+      });
+      return;
+    }
+    if ("windowsUpdateState" in result && result.windowsUpdateState) {
+      const reported = await reportWindowsUpdateOutcome(config, agentUUID, agentToken);
+      if (!reported) throw new Error(result.stderr || "Windows update failed.");
+      return;
+    }
     if (result.code !== 0) {
       const stdout = diagnosticOutput(result.stdout);
       const stderr = diagnosticOutput(result.stderr);
@@ -9395,6 +9566,32 @@ async function pollJobs(
     waitSeconds > 0 ? { limit: 3, waitSeconds } : { limit: 3 },
   );
   for (const job of result.data?.jobs ?? []) {
+    if (
+      IS_WINDOWS && job.jobType === "runtime.update" &&
+      (job.product ?? job.payload?.product ?? "mnscloud-agent") === "mnscloud-agent"
+    ) {
+      let updateState: string;
+      try {
+        updateState = await readWindowsUpdateState();
+      } catch {
+        continue;
+      }
+      const action = windowsUpdateReLeaseAction(updateState, job.jobUUID);
+      if (action === "pending") {
+        log(
+          "info",
+          "Windows update job was re-leased while still pending; leaving it in progress.",
+          {
+            jobUUID: job.jobUUID,
+          },
+        );
+        continue;
+      }
+      if (action === "terminal") {
+        await reportWindowsUpdateOutcome(config, agentUUID, agentToken);
+        continue;
+      }
+    }
     // Serial execution bounds subprocesses and streams to one active leased job (a security patch
     // runs in its own lane, enqueuePatchLane, and DNS monitor cycles in the background).
     log("info", "Agent job leased.", {
@@ -9437,6 +9634,7 @@ async function main() {
     name: config.name,
     agentUUID,
   });
+  await reportWindowsUpdateOutcome(config, agentUUID, await optionalRead(config.agentTokenFile));
 
   startPabxPresenceEvents(config, agentUUID);
   await securityInventory.load(inventoryCachePath(config.agentTokenFile));
@@ -9517,6 +9715,10 @@ async function main() {
         }
         const agentToken = await optionalRead(config.agentTokenFile);
         if (!agentToken) return;
+        // A replacing MSI can leave update.json pending while rollback settles after this
+        // process exits. Recheck the persisted terminal outcome on every periodic tick; the
+        // marker makes successful reporting exactly once and failed requests retryable.
+        await reportWindowsUpdateOutcome(config, agentUUID, agentToken);
         if (now - lastHeartbeat < config.heartbeatIntervalMs) return;
         let cyberSecurityStatus: Record<string, unknown> | null = null;
         if (now - lastCyberSecuritySync >= config.cyberSecuritySyncIntervalMs) {

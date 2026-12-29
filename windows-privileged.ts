@@ -1,4 +1,5 @@
 export type WindowsPrivilegedId =
+  | "agent.update.state.read"
   | "host.eventlog.collect"
   | "windows-roles"
   | "windows-update-install"
@@ -96,6 +97,15 @@ function validateParams(entry: ManifestEntry, params: unknown): Record<string, u
 }
 
 export function validateWindowsPrivilegedRequest(id: string, params: unknown): ManifestEntry {
+  if (id === "agent.update.state.read") {
+    if (
+      !params || typeof params !== "object" || Array.isArray(params) ||
+      Object.keys(params).length !== 0
+    ) {
+      throw new Error("Invalid parameters for agent.update.state.read");
+    }
+    return { id, file: "", sha256: "", params: {} };
+  }
   if (id === "host.eventlog.collect") {
     validateWindowsEventLogParams(params);
     return {
@@ -300,16 +310,17 @@ export function validateWindowsUpdateApply(params: unknown): {
   msiPath: string;
   sha256: string;
   version: string;
+  jobUUID?: string;
 } {
   if (!params || typeof params !== "object" || Array.isArray(params)) {
     throw new Error("Invalid parameters for agent.update.apply");
   }
   const value = params as Record<string, unknown>;
   const keys = Object.keys(value).sort((a, b) => a.localeCompare(b)).join(",");
-  if (keys !== "msiPath,sha256,version") {
+  if (keys !== "jobUUID,msiPath,sha256,version" && keys !== "msiPath,sha256,version") {
     throw new Error("Unexpected parameters for agent.update.apply");
   }
-  const { msiPath, sha256, version } = value;
+  const { msiPath, sha256, version, jobUUID } = value;
   if (
     typeof msiPath !== "string" || !/^[a-z]:\\[^\0]{1,500}\.msi$/i.test(msiPath) ||
     msiPath.includes("..")
@@ -322,7 +333,13 @@ export function validateWindowsUpdateApply(params: unknown): {
   if (typeof version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(version)) {
     throw new Error("Invalid version for agent.update.apply");
   }
-  return { msiPath, sha256, version };
+  if (
+    jobUUID !== undefined &&
+    (typeof jobUUID !== "string" || !/^[0-9A-Za-z_-]{1,128}$/.test(jobUUID))
+  ) {
+    throw new Error("Invalid job UUID for agent.update.apply");
+  }
+  return { msiPath, sha256, version, ...(jobUUID === undefined ? {} : { jobUUID }) };
 }
 
 export async function runWindowsUpdateApply(params: Record<string, unknown>, timeoutMs: number) {
@@ -334,4 +351,14 @@ export async function runWindowsUpdateApply(params: Record<string, unknown>, tim
     throw new Error(response.stderr || response.stdout || "Windows helper rejected the update");
   }
   return response;
+}
+
+export async function runWindowsUpdateStateRead(timeoutMs = 20_000): Promise<string> {
+  const requestId = crypto.randomUUID();
+  const result = await runHelperCommand("agent.update.state.read", {}, timeoutMs, requestId);
+  const response = parseHelperResponse(result, requestId);
+  if (response.code !== 0) {
+    throw new Error(response.stderr || response.stdout || "Windows helper rejected the state read");
+  }
+  return response.stdout;
 }

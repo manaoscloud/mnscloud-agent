@@ -2,7 +2,136 @@ export type WindowsUpdateDeps = {
   fetcher?: typeof fetch;
   privileged: (id: string, params: Record<string, unknown>, timeout: number) => Promise<unknown>;
   timeoutMs?: number;
+  jobUUID?: string;
 };
+
+export type WindowsUpdateState = {
+  pending?: boolean;
+  failed?: boolean;
+  rollback?: boolean;
+  version?: string;
+  reasonCode?: string | null;
+  failureReasons?: string[];
+  reasonDetail?: string | null;
+  jobUUID?: string;
+};
+
+export type WindowsUpdateOutcomeReport = {
+  jobUUID: string;
+  reasonCode: string;
+  message: string;
+} | null;
+
+export type WindowsUpdateTerminalOutcomeReport = {
+  jobUUID: string;
+  failed: boolean;
+  reasonCode: string;
+  message: string;
+} | null;
+
+export type WindowsUpdateWaitResult = WindowsUpdateState | { stateReaderError: string } | null;
+
+export type WindowsUpdateReLeaseAction = "pending" | "terminal" | null;
+
+export function terminalWindowsUpdateState(
+  content: string,
+  targetVersion: string,
+): WindowsUpdateState | null {
+  try {
+    const value = JSON.parse(content) as WindowsUpdateState;
+    if (value.version !== targetVersion || value.pending === true) return null;
+    return value.failed === true || value.rollback === true || value.pending === false
+      ? value
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Extract a persisted terminal failure after the replacing MSI starts. */
+export function windowsUpdateOutcomeReport(
+  content: string,
+  reportedJobUUID: string | null = null,
+): WindowsUpdateOutcomeReport {
+  const report = windowsUpdateTerminalOutcomeReport(content, reportedJobUUID);
+  return report?.failed ? report : null;
+}
+
+/** Classify a re-leased Windows update without touching the helper or MSI again. */
+export function windowsUpdateReLeaseAction(
+  content: string,
+  jobUUID: string,
+): WindowsUpdateReLeaseAction {
+  try {
+    const value = JSON.parse(content) as WindowsUpdateState;
+    if (value.jobUUID !== jobUUID) return null;
+    return value.pending === true ? "pending" : value.pending === false ? "terminal" : null;
+  } catch {
+    return null;
+  }
+}
+
+export function windowsUpdateTerminalOutcomeReport(
+  content: string,
+  reportedJobUUID: string | null = null,
+): WindowsUpdateTerminalOutcomeReport {
+  try {
+    const value = JSON.parse(content) as WindowsUpdateState;
+    if (value.pending === true || !value.jobUUID || value.jobUUID === reportedJobUUID) return null;
+    if (value.failed !== true && value.pending !== false) return null;
+    const failed = value.failed === true || value.rollback === true;
+    if (!failed) {
+      return {
+        jobUUID: value.jobUUID,
+        failed: false,
+        reasonCode: "windows-update-complete",
+        message: "Windows update completed and health was verified.",
+      };
+    }
+    const reasonCode = value.reasonCode ?? "windows-update-failed";
+    const reasons = value.failureReasons?.join(", ") ?? reasonCode;
+    const detail = value.reasonDetail ? ` (${value.reasonDetail})` : "";
+    return {
+      jobUUID: value.jobUUID,
+      failed: true,
+      reasonCode,
+      message: `${reasonCode}: ${reasons}${detail}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function waitForWindowsUpdateOutcome(
+  targetVersion: string,
+  timeoutMs = 11 * 60 * 1000,
+  stateReader: (() => Promise<string>) | null = null,
+  pollIntervalMs = 15_000,
+): Promise<WindowsUpdateWaitResult> {
+  const deadline = Date.now() + timeoutMs;
+  let lastStateReaderError = "";
+  while (Date.now() < deadline) {
+    let content: string;
+    try {
+      content = stateReader ? await stateReader() : "";
+    } catch (error) {
+      // A helper failure is not an absent update state. Retry on the next tick so the
+      // caller never applies a second MSI or reports a generic terminal result.
+      lastStateReaderError = error instanceof Error ? error.message : String(error);
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+      continue;
+    }
+    const state = terminalWindowsUpdateState(
+      content,
+      targetVersion,
+    );
+    if (state) return state;
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  }
+  // The running Agent can be replaced by the MSI while rollback is still settling. The
+  // next Agent start owns the persisted terminal report; never create a generic result here.
+  return lastStateReaderError ? { stateReaderError: lastStateReaderError } : null;
+}
 const MAX_MSI_BYTES = 512 * 1024 * 1024;
 
 async function readBounded(response: Response) {
@@ -70,6 +199,10 @@ export async function downloadWindowsUpdate(
   await Deno.mkdir(updatesDir, { recursive: true });
   const msiPath = `${updatesDir}\\mnscloud-agent-${version}-windows-x64.msi`;
   await Deno.writeFile(msiPath, bytes);
-  await deps.privileged("agent.update.apply", { msiPath, sha256: digest, version }, 1_800_000);
+  await deps.privileged(
+    "agent.update.apply",
+    { msiPath, sha256: digest, version, jobUUID: deps.jobUUID },
+    1_800_000,
+  );
   return { version, msiPath, sha256: digest };
 }
