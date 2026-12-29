@@ -303,12 +303,14 @@ pub fn code_integrity_event_matches(event_id: u32, message: &str, install_dir: &
     };
     let path = normalize(install_dir);
     let message = normalize(message);
-    ["mnscloud-agent.exe", "mnscloud-agent-svc.exe"].iter().any(|exe| {
-        message.contains(&format!("{path}\\{exe}"))
-            || path
-                .split_once(':')
-                .is_some_and(|(_, rest)| nt_device_path_matches(&message, rest, exe))
-    })
+    ["mnscloud-agent.exe", "mnscloud-agent-svc.exe"]
+        .iter()
+        .any(|exe| {
+            message.contains(&format!("{path}\\{exe}"))
+                || path
+                    .split_once(':')
+                    .is_some_and(|(_, rest)| nt_device_path_matches(&message, rest, exe))
+        })
 }
 
 /// Code Integrity renders image paths in NT device form
