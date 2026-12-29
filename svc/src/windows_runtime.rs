@@ -1406,8 +1406,7 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         Ok(value) => value,
         Err(_) => return fail("cannot determine installed version"),
     };
-    if let Err(message) =
-        crate::validate_forward_update_version(installed_version.trim(), version)
+    if let Err(message) = crate::validate_forward_update_version(installed_version.trim(), version)
     {
         return fail(message);
     }
@@ -1958,10 +1957,11 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 });
                             }
                             crate::RollbackPlan::Attempt => {
-                                let result = launch_update_msi(&previous, true).and_then(|mut child| {
-                                    wait_for_exit(&mut child, 1200)
-                                        .map_err(|error| error.to_string())
-                                });
+                                let result =
+                                    launch_update_msi(&previous, true).and_then(|mut child| {
+                                        wait_for_exit(&mut child, 1200)
+                                            .map_err(|error| error.to_string())
+                                    });
                                 if matches!(result, Ok(Some(0 | 3010))) {
                                     // The verified previous package becomes the known-good current.msi;
                                     // the failed candidate is discarded.
