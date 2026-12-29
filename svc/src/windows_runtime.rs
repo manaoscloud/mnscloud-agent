@@ -1945,7 +1945,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                 let previous_version = state.previous_version.as_deref();
                 let installed_previous = installed_version.as_deref() == previous_version;
                 let expected_hash = state.previous_sha256.as_deref();
-                let current_hash_matches = expected_hash.is_some_and(|expected| {
+                let mut current_hash_matches = expected_hash.is_some_and(|expected| {
                     hash_staged_file(&current)
                         .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
                 });
@@ -1958,33 +1958,43 @@ fn update_monitor(stopped: &Mutex<bool>) {
                         && verify_authenticode(&previous, &signature_policy()).is_ok()
                         && !expected.is_empty()
                 });
-                let mut rollback_restored = installed_previous
-                    && crate::rollback_restore_satisfied(
-                        installed_version.as_deref(),
-                        previous_version,
-                        current.is_file(),
-                        current_hash_matches,
-                        previous.is_file(),
-                        previous_hash_matches,
-                    );
+                let mut remove_outcome = crate::RollbackFileOperation::NotAttempted;
+                let mut rename_outcome = crate::RollbackFileOperation::NotAttempted;
                 if state.pending && state.rollback && installed_previous && !current_hash_matches
                     && previous_hash_matches
                 {
-                    let _ = fs::remove_file(&current);
-                    if fs::rename(&previous, &current).is_ok() {
-                        rollback_restored = crate::rollback_restore_satisfied(
-                            installed_version.as_deref(),
-                            previous_version,
-                            current.is_file(),
-                            expected_hash.is_some_and(|expected| {
-                                hash_staged_file(&current)
-                                    .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-                            }),
-                            false,
-                            false,
-                        );
-                    }
+                    remove_outcome = match fs::remove_file(&current) {
+                        Ok(()) => crate::RollbackFileOperation::Succeeded,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            crate::RollbackFileOperation::NotFound
+                        }
+                        Err(_) => crate::RollbackFileOperation::Failed,
+                    };
+                    rename_outcome = if matches!(
+                        remove_outcome,
+                        crate::RollbackFileOperation::Succeeded
+                            | crate::RollbackFileOperation::NotFound
+                    ) {
+                        match fs::rename(&previous, &current) {
+                            Ok(()) => crate::RollbackFileOperation::Succeeded,
+                            Err(_) => crate::RollbackFileOperation::Failed,
+                        }
+                    } else {
+                        crate::RollbackFileOperation::Failed
+                    };
+                    current_hash_matches = expected_hash.is_some_and(|expected| {
+                        hash_staged_file(&current)
+                            .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                    });
                 }
+                let rollback_restored = installed_previous
+                    && crate::rollback_restore_satisfied(
+                        installed_version.as_deref(),
+                        previous_version,
+                        remove_outcome,
+                        rename_outcome,
+                        current_hash_matches,
+                    );
 
                 // A persisted rollback intent owns the monitor until it reaches a terminal state.
                 // In particular, a restarted helper must never commit the candidate or launch a
@@ -2053,23 +2063,16 @@ fn update_monitor(stopped: &Mutex<bool>) {
                             previous_verified,
                             state.rollback_attempts,
                             crate::MAX_ROLLBACK_ATTEMPTS,
-                            rollback_elapsed >= Duration::from_secs(600),
+                            rollback_elapsed >= Duration::from_secs(1200),
                         );
                         match decision {
                             crate::RollbackRecoveryDecision::Wait => {}
                             crate::RollbackRecoveryDecision::Recover => {}
                             crate::RollbackRecoveryDecision::Fail(detail) => {
-                                let outcome = if !previous.is_file() || expected_hash.is_none() {
-                                    crate::RollbackOutcome::Unavailable
-                                } else if state.rollback_attempts
-                                    >= crate::MAX_ROLLBACK_ATTEMPTS
-                                {
-                                    crate::RollbackOutcome::Exhausted
-                                } else {
-                                    crate::RollbackOutcome::InvalidPackage
-                                };
-                                let mut failed =
-                                    crate::apply_rollback_outcome(state.clone(), outcome);
+                                let mut failed = crate::apply_rollback_outcome(
+                                    state.clone(),
+                                    crate::RollbackOutcome::Failed(detail.clone()),
+                                );
                                 failed.reason_detail = Some(detail);
                                 let _ = write_update_state(&staged, &failed);
                                 log_install_error(
@@ -2100,8 +2103,56 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     );
                                     if matches!(result, Ok(Some(0 | 3010))) {
                                         let current = staged.join("current.msi");
-                                        let _ = fs::remove_file(&current);
-                                        let _ = fs::rename(&previous, &current);
+                                        let remove_outcome = match fs::remove_file(&current) {
+                                            Ok(()) => crate::RollbackFileOperation::Succeeded,
+                                            Err(error)
+                                                if error.kind() == std::io::ErrorKind::NotFound =>
+                                            {
+                                                crate::RollbackFileOperation::NotFound
+                                            }
+                                            Err(_) => crate::RollbackFileOperation::Failed,
+                                        };
+                                        let rename_outcome = if matches!(
+                                            remove_outcome,
+                                            crate::RollbackFileOperation::Succeeded
+                                                | crate::RollbackFileOperation::NotFound
+                                        ) {
+                                            match fs::rename(&previous, &current) {
+                                                Ok(()) => crate::RollbackFileOperation::Succeeded,
+                                                Err(_) => crate::RollbackFileOperation::Failed,
+                                            }
+                                        } else {
+                                            crate::RollbackFileOperation::Failed
+                                        };
+                                        let current_hash_matches = intent
+                                            .previous_sha256
+                                            .as_deref()
+                                            .is_some_and(|expected| {
+                                                hash_staged_file(&current).is_some_and(|actual| {
+                                                    actual.eq_ignore_ascii_case(expected)
+                                                })
+                                            });
+                                        let installed_after_msi = fs::read_to_string(
+                                            install_dir.join("VERSION"),
+                                        )
+                                        .ok()
+                                        .map(|value| value.trim().to_owned());
+                                        if !crate::rollback_restore_satisfied(
+                                            installed_after_msi.as_deref(),
+                                            intent.previous_version.as_deref(),
+                                            remove_outcome,
+                                            rename_outcome,
+                                            current_hash_matches,
+                                        ) {
+                                            let failed = crate::apply_rollback_outcome(
+                                                intent,
+                                                crate::RollbackOutcome::MsiFailed(
+                                                    "rollback package restore failed".into(),
+                                                ),
+                                            );
+                                            let _ = write_update_state(&staged, &failed);
+                                            log_install_error("rollback package restore failed");
+                                        }
                                     } else {
                                         let failed = crate::apply_rollback_outcome(
                                             intent,
@@ -2205,9 +2256,27 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     // current.msi;
                                     // the failed candidate is discarded.
                                     let current = staged.join("current.msi");
-                                    let previous_exists = previous.is_file();
-                                    let _ = fs::remove_file(&current);
-                                    let _ = fs::rename(&previous, &current);
+                                    let remove_outcome = match fs::remove_file(&current) {
+                                        Ok(()) => crate::RollbackFileOperation::Succeeded,
+                                        Err(error)
+                                            if error.kind() == std::io::ErrorKind::NotFound =>
+                                        {
+                                            crate::RollbackFileOperation::NotFound
+                                        }
+                                        Err(_) => crate::RollbackFileOperation::Failed,
+                                    };
+                                    let rename_outcome = if matches!(
+                                        remove_outcome,
+                                        crate::RollbackFileOperation::Succeeded
+                                            | crate::RollbackFileOperation::NotFound
+                                    ) {
+                                        match fs::rename(&previous, &current) {
+                                            Ok(()) => crate::RollbackFileOperation::Succeeded,
+                                            Err(_) => crate::RollbackFileOperation::Failed,
+                                        }
+                                    } else {
+                                        crate::RollbackFileOperation::Failed
+                                    };
                                     let installed_after_msi =
                                         fs::read_to_string(install_dir.join("VERSION"))
                                             .ok()
@@ -2223,11 +2292,21 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     let restored = crate::rollback_restore_satisfied(
                                         installed_after_msi.as_deref(),
                                         intent.previous_version.as_deref(),
-                                        current.is_file(),
+                                        remove_outcome,
+                                        rename_outcome,
                                         current_hash_matches,
-                                        previous_exists,
-                                        previous_exists && current_hash_matches,
                                     );
+                                    if !restored {
+                                        let retry = crate::apply_rollback_outcome(
+                                            intent,
+                                            crate::RollbackOutcome::MsiFailed(
+                                                "rollback package restore failed".into(),
+                                            ),
+                                        );
+                                        let _ = write_update_state(&staged, &retry);
+                                        log_install_error("rollback package restore failed");
+                                        continue;
+                                    }
                                     let rollback_started = intent
                                         .rollback_started_at
                                         .as_deref()
@@ -2241,7 +2320,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     let mut post_health_fresh = false;
                                     let mut post_ci_blocked = false;
                                     let deadline = Instant::now() + Duration::from_secs(600);
-                                    while restored && Instant::now() < deadline {
+                                    while Instant::now() < deadline {
                                         post_ci_blocked = code_integrity_blocked_since(
                                             rollback_started,
                                             &install_dir,
@@ -2273,7 +2352,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     let rolled_back = crate::apply_rollback_outcome(
                                         intent,
                                         crate::RollbackOutcome::Restored {
-                                            file_restored: restored,
+                                            file_restored: true,
                                             health_ok: post_health_ok,
                                             health_version: post_health_version,
                                             health_fresh: post_health_fresh,

@@ -362,29 +362,42 @@ pub enum RollbackRecoveryDecision {
     Recover,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackFileOperation {
+    Succeeded,
+    NotFound,
+    NotAttempted,
+    Failed,
+}
+
 /// Decide what a pending rollback should do after a helper restart or an MSI failure.
 ///
 /// The caller only passes `installed_previous = true` after the restored package has also
-/// satisfied `rollback_restore_satisfied`. An active MSI always wins over the deadline: the
-/// monitor must not start a second installer transaction while the first one owns the mutex.
+/// satisfied `rollback_restore_satisfied`.
 pub fn rollback_recovery_decision(
     installed_previous: bool,
     msi_in_progress: bool,
     previous_verified: bool,
     attempts: u8,
     max_attempts: u8,
-    _rollback_deadline_elapsed: bool,
+    rollback_deadline_elapsed: bool,
 ) -> RollbackRecoveryDecision {
     if installed_previous {
         return RollbackRecoveryDecision::Recover;
     }
     if msi_in_progress {
+        if rollback_deadline_elapsed {
+            return RollbackRecoveryDecision::Fail("windows installer busy".into());
+        }
         return RollbackRecoveryDecision::Wait;
     }
     if !previous_verified {
         return RollbackRecoveryDecision::Fail(
             "previous.msi hash or signature verification failed".into(),
         );
+    }
+    if rollback_deadline_elapsed {
+        return RollbackRecoveryDecision::Fail("rollback package restore failed".into());
     }
     if attempts >= max_attempts {
         return RollbackRecoveryDecision::Fail("rollback attempts exhausted".into());
@@ -432,7 +445,7 @@ pub fn rollback_plan(
             previous_verified,
             state.rollback_attempts,
             MAX_ROLLBACK_ATTEMPTS,
-            true,
+            false,
         ) {
             RollbackRecoveryDecision::Relaunch => RollbackPlan::Attempt,
             RollbackRecoveryDecision::Fail(detail)
@@ -487,15 +500,23 @@ pub fn accept_restored_previous(
 pub fn rollback_restore_satisfied(
     installed_version: Option<&str>,
     previous_version: Option<&str>,
-    current_exists: bool,
+    remove_outcome: RollbackFileOperation,
+    rename_outcome: RollbackFileOperation,
     current_hash_matches: bool,
-    previous_exists: bool,
-    previous_hash_matches: bool,
 ) -> bool {
     previous_version.is_some_and(|expected| {
         installed_version == Some(expected)
-            && ((current_exists && current_hash_matches)
-                || (previous_exists && previous_hash_matches))
+            && current_hash_matches
+            && matches!(
+                remove_outcome,
+                RollbackFileOperation::Succeeded
+                    | RollbackFileOperation::NotFound
+                    | RollbackFileOperation::NotAttempted
+            )
+            && matches!(
+                rename_outcome,
+                RollbackFileOperation::Succeeded | RollbackFileOperation::NotAttempted
+            )
     })
 }
 
@@ -505,6 +526,7 @@ pub enum RollbackOutcome {
     Exhausted,
     InvalidPackage,
     MsiFailed(String),
+    Failed(String),
     Restored {
         file_restored: bool,
         health_ok: bool,
@@ -550,6 +572,12 @@ pub fn apply_rollback_outcome(mut state: UpdateState, outcome: RollbackOutcome) 
                 record_update_reason(&mut state, "rollback-failed");
                 state.reason_detail = Some(detail);
             }
+        }
+        RollbackOutcome::Failed(detail) => {
+            state.pending = false;
+            state.failed = true;
+            record_update_reason(&mut state, "rollback-failed");
+            state.reason_detail = Some(detail);
         }
         RollbackOutcome::Restored {
             file_restored,
@@ -1214,6 +1242,10 @@ mod tests {
     fn rollback_recovery_decision_covers_wait_relaunch_fail_and_recover() {
         assert_eq!(
             rollback_recovery_decision(false, true, true, 1, MAX_ROLLBACK_ATTEMPTS, true),
+            RollbackRecoveryDecision::Fail("windows installer busy".into())
+        );
+        assert_eq!(
+            rollback_recovery_decision(false, true, true, 1, MAX_ROLLBACK_ATTEMPTS, false),
             RollbackRecoveryDecision::Wait
         );
         assert_eq!(
@@ -1368,33 +1400,43 @@ mod tests {
         assert!(rollback_restore_satisfied(
             Some("1.2.2"),
             Some("1.2.2"),
+            RollbackFileOperation::NotAttempted,
+            RollbackFileOperation::NotAttempted,
             true,
-            true,
-            false,
-            false,
         ));
         assert!(!rollback_restore_satisfied(
             Some("1.2.3"),
             Some("1.2.2"),
+            RollbackFileOperation::Succeeded,
+            RollbackFileOperation::Succeeded,
             true,
-            true,
-            false,
+        ));
+        assert!(!rollback_restore_satisfied(
+            Some("1.2.2"),
+            Some("1.2.2"),
+            RollbackFileOperation::Succeeded,
+            RollbackFileOperation::Succeeded,
             false,
         ));
         assert!(!rollback_restore_satisfied(
             Some("1.2.2"),
             Some("1.2.2"),
-            false,
-            false,
-            false,
-            false,
+            RollbackFileOperation::Failed,
+            RollbackFileOperation::Succeeded,
+            true,
+        ));
+        assert!(!rollback_restore_satisfied(
+            Some("1.2.2"),
+            Some("1.2.2"),
+            RollbackFileOperation::NotFound,
+            RollbackFileOperation::Failed,
+            true,
         ));
         assert!(rollback_restore_satisfied(
             Some("1.2.2"),
             Some("1.2.2"),
-            false,
-            false,
-            true,
+            RollbackFileOperation::NotFound,
+            RollbackFileOperation::Succeeded,
             true,
         ));
         let mut state = rollback_test_state();
