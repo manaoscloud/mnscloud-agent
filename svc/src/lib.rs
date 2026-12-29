@@ -303,8 +303,29 @@ pub fn code_integrity_event_matches(event_id: u32, message: &str, install_dir: &
     };
     let path = normalize(install_dir);
     let message = normalize(message);
-    message.contains(&path)
-        && (message.contains("mnscloud-agent.exe") || message.contains("mnscloud-agent-svc.exe"))
+    ["mnscloud-agent.exe", "mnscloud-agent-svc.exe"].iter().any(|exe| {
+        message.contains(&format!("{path}\\{exe}"))
+            || path
+                .split_once(':')
+                .is_some_and(|(_, rest)| nt_device_path_matches(&message, rest, exe))
+    })
+}
+
+/// Code Integrity renders image paths in NT device form
+/// (`\Device\HarddiskVolume3\Program Files\...`), not with a drive letter: match the install
+/// directory without its drive when a `\device\<volume>` prefix directly precedes it.
+fn nt_device_path_matches(message: &str, rest: &str, exe: &str) -> bool {
+    if !rest.starts_with('\\') {
+        return false;
+    }
+    let needle = format!("{rest}\\{exe}");
+    message.match_indices(&needle).any(|(index, _)| {
+        let before = &message[..index];
+        before.rfind("\\device\\").is_some_and(|start| {
+            let volume = &before[start + "\\device\\".len()..];
+            !volume.is_empty() && !volume.contains(['\\', ' ', '(', ')'])
+        })
+    })
 }
 
 pub fn record_update_reason(state: &mut UpdateState, reason: &str) {
@@ -1215,6 +1236,38 @@ mod tests {
         assert!(!code_integrity_event_matches(
             1000,
             message,
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+    }
+
+    #[test]
+    fn code_integrity_nt_device_paths_match_agent_install_directory() {
+        let message = r"Code Integrity determined that a process (\Device\HarddiskVolume3\Program Files\MNSCloud\Agent\mnscloud-agent-svc.exe) attempted to load \Device\HarddiskVolume3\Program Files\MNSCloud\Agent\mnscloud-agent.exe that did not meet the Enterprise signing level requirements or violated code integrity policy.";
+        assert!(code_integrity_event_matches(
+            3077,
+            message,
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+        assert!(code_integrity_event_matches(
+            3033,
+            message,
+            r"C:\Program Files\MNSCloud\Agent\"
+        ));
+        assert!(!code_integrity_event_matches(
+            3077,
+            message,
+            r"C:\Program Files\Other\Agent"
+        ));
+        let other = r"Code Integrity determined that a process (\Device\HarddiskVolume3\Windows\explorer.exe) attempted to load \Device\HarddiskVolume3\Tools\Program Files\MNSCloud\Agent\mnscloud-agent.exe";
+        assert!(!code_integrity_event_matches(
+            3077,
+            other,
+            r"C:\Program Files\MNSCloud\Agent"
+        ));
+        let unrelated = r"... \Device\HarddiskVolume3\Program Files\MNSCloud\Agent\other.exe";
+        assert!(!code_integrity_event_matches(
+            3077,
+            unrelated,
             r"C:\Program Files\MNSCloud\Agent"
         ));
     }
