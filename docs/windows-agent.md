@@ -105,8 +105,10 @@ provisional-certificate Agent. Use a WDAC policy instead:
 
 1. Copy `C:\Windows\schemas\CodeIntegrity\ExamplePolicies\AllowAll.xml` to a working file.
 2. Extract the target MSI with `msiexec /a <msi> /qn TARGETDIR=<dir>`.
-3. Create a hash deny rule only for `<dir>\mnscloud-agent.exe` with `New-CIPolicyRule -Level Hash
-   -Deny`, create it with `New-CIPolicy -UserPEs`, and merge it with `Merge-CIPolicy`.
+3. Create a hash deny rule only for `<dir>\mnscloud-agent.exe` with
+   `New-CIPolicyRule -Level Hash
+   -Deny`, create it with `New-CIPolicy -UserPEs`, and merge it
+   with `Merge-CIPolicy`.
 4. Remove option 3 (audit), run `Set-CIPolicyIdInfo -ResetPolicyID`, `ConvertFrom-CIPolicy`, then
    apply it without reboot with `CiTool --update-policy <id>.cip`. Keep `mnscloud-agent-svc.exe`
    allowed so the helper can detect the block and roll back.
