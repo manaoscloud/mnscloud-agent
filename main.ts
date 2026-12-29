@@ -5531,6 +5531,25 @@ async function executeRuntimeUpdateJob(
     let result: { code: number; stdout: string; stderr: string };
     let diskCheck: Awaited<ReturnType<typeof ensureDiskForUpdate>> | null = null;
     let housekeeping: HousekeepingReport | null = null;
+    // Declared before the branch that calls it (a const arrow is not hoisted).
+    const runProductUpdateCommand = async (
+      bundlePath: string | null,
+      repoDir: string,
+      updateCommand: NonNullable<NonNullable<typeof target>["command"]>,
+    ) => {
+      const command = [
+        `export MNSCLOUD_RUNTIME_UPDATE_IN_PROGRESS=1`,
+        `export MNSCLOUD_RUNTIME_UPDATE_JOB_UUID=${shellQuote(job.jobUUID)}`,
+        `export MNSCLOUD_RUNTIME_UPDATE_PRODUCT=${shellQuote(product)}`,
+        `cd ${shellQuote(repoDir)}`,
+        updateCommand(targetRef, job, bundlePath).map(shellQuote).join(" "),
+      ].join(" && ");
+      return await runLocalCommand(
+        "/bin/bash",
+        ["-lc", command],
+        Math.max(config.commandTimeoutMs, 3_600_000),
+      );
+    };
     if (product === "mnscloud-agent") {
       scheduled = true;
       if (IS_WINDOWS) result = await scheduleWindowsAgentUpdate(config, targetRef, job.jobUUID);
@@ -5618,25 +5637,6 @@ async function executeRuntimeUpdateJob(
       }
       result = outcome;
     }
-
-    const runProductUpdateCommand = async (
-      bundlePath: string | null,
-      repoDir: string,
-      updateCommand: NonNullable<NonNullable<typeof target>["command"]>,
-    ) => {
-      const command = [
-        `export MNSCLOUD_RUNTIME_UPDATE_IN_PROGRESS=1`,
-        `export MNSCLOUD_RUNTIME_UPDATE_JOB_UUID=${shellQuote(job.jobUUID)}`,
-        `export MNSCLOUD_RUNTIME_UPDATE_PRODUCT=${shellQuote(product)}`,
-        `cd ${shellQuote(repoDir)}`,
-        updateCommand(targetRef, job, bundlePath).map(shellQuote).join(" "),
-      ].join(" && ");
-      return await runLocalCommand(
-        "/bin/bash",
-        ["-lc", command],
-        Math.max(config.commandTimeoutMs, 3_600_000),
-      );
-    };
 
     if ("deferred" in result && result.deferred) {
       log("info", "Windows update outcome deferred to the next Agent start.", {
