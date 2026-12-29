@@ -98,6 +98,27 @@ both versions use the same provisional certificate); the real remedy is the defi
 protected state through the LocalSystem helper. If the replacing MSI has already taken over, the
 next Agent start reports that failure once and does not emit a generic timeout result.
 
+### Proving a blocked update in a lab
+
+Smart App Control in evaluation or On mode, without a reboot, does not block a freshly installed
+provisional-certificate Agent. Use a WDAC policy instead:
+
+1. Copy `C:\Windows\schemas\CodeIntegrity\ExamplePolicies\AllowAll.xml` to a working file.
+2. Extract the target MSI with `msiexec /a <msi> /qn TARGETDIR=<dir>`.
+3. Create a hash deny rule only for `<dir>\mnscloud-agent.exe` with `New-CIPolicyRule -Level Hash
+   -Deny`, create it with `New-CIPolicy -UserPEs`, and merge it with `Merge-CIPolicy`.
+4. Remove option 3 (audit), run `Set-CIPolicyIdInfo -ResetPolicyID`, `ConvertFrom-CIPolicy`, then
+   apply it without reboot with `CiTool --update-policy <id>.cip`. Keep `mnscloud-agent-svc.exe`
+   allowed so the helper can detect the block and roll back.
+5. The installed version must come from a committed update (`staged\previous.msi` exists), and
+   `previous.msi` must be a release carrying the `MNSCLOUD_ROLLBACK` gate; otherwise expect
+   `rollback-unavailable` or `rollback-failed`.
+
+Expect Code Integrity 3033/3077 events and `update.json` failed with `code-integrity-blocked` within
+about a minute, followed by rollback to `previous.msi` and exactly one terminal job report by the
+Agent running afterwards. `health-timeout` occurs only after ten minutes when no event is seen.
+Clean up with `CiTool --remove-policy <id>` and reboot if the blocked image stays denied.
+
 The service host pins the signing certificate: release builds compile the thumbprint of the signing
 certificate into `mnscloud-agent-svc.exe` (`MNSCLOUD_SIGNER_THUMBPRINTS`), and an MSI update must be
 Authenticode `Valid`, match the signer subject and match a pinned thumbprint. For a certificate
