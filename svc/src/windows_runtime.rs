@@ -58,8 +58,8 @@ use windows::Win32::System::Registry::{
     KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    OpenMutexW, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, SYNCHRONIZE,
-    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenMutexW, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
@@ -1891,7 +1891,9 @@ fn health_is_fresh(path: &Path, after_seconds: u64) -> bool {
 
 fn windows_installer_in_progress() -> bool {
     let name = wide(r"Global\_MSIExecute");
-    let Ok(handle) = (unsafe { OpenMutexW(SYNCHRONIZE, false, PCWSTR(name.as_ptr())) }) else {
+    let Ok(handle) = (unsafe {
+        OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr()))
+    }) else {
         return false;
     };
     if handle.is_invalid() {
@@ -1960,7 +1962,10 @@ fn update_monitor(stopped: &Mutex<bool>) {
                 });
                 let mut remove_outcome = crate::RollbackFileOperation::NotAttempted;
                 let mut rename_outcome = crate::RollbackFileOperation::NotAttempted;
-                if state.pending && state.rollback && installed_previous && !current_hash_matches
+                if state.pending
+                    && state.rollback
+                    && installed_previous
+                    && !current_hash_matches
                     && previous_hash_matches
                 {
                     remove_outcome = match fs::remove_file(&current) {
@@ -2076,17 +2081,13 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 failed.reason_detail = Some(detail);
                                 let _ = write_update_state(&staged, &failed);
                                 log_install_error(
-                                    failed
-                                        .reason_detail
-                                        .as_deref()
-                                        .unwrap_or("rollback failed"),
+                                    failed.reason_detail.as_deref().unwrap_or("rollback failed"),
                                 );
                             }
                             crate::RollbackRecoveryDecision::Relaunch => {
-                                let trigger_reason = state
-                                    .reason_code
-                                    .as_deref()
-                                    .unwrap_or("health-timeout");
+                                let reason_code = state.reason_code.clone();
+                                let trigger_reason =
+                                    reason_code.as_deref().unwrap_or("health-timeout");
                                 let intent = crate::begin_rollback(
                                     state,
                                     trigger_reason,
@@ -2095,12 +2096,11 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 if !write_update_state(&staged, &intent) {
                                     log_install_error("cannot persist rollback retry intent");
                                 } else {
-                                    let result = launch_update_msi(&previous, true).and_then(
-                                        |mut child| {
+                                    let result =
+                                        launch_update_msi(&previous, true).and_then(|mut child| {
                                             wait_for_exit(&mut child, 1200)
                                                 .map_err(|error| error.to_string())
-                                        },
-                                    );
+                                        });
                                     if matches!(result, Ok(Some(0 | 3010))) {
                                         let current = staged.join("current.msi");
                                         let remove_outcome = match fs::remove_file(&current) {
@@ -2132,11 +2132,10 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                                     actual.eq_ignore_ascii_case(expected)
                                                 })
                                             });
-                                        let installed_after_msi = fs::read_to_string(
-                                            install_dir.join("VERSION"),
-                                        )
-                                        .ok()
-                                        .map(|value| value.trim().to_owned());
+                                        let installed_after_msi =
+                                            fs::read_to_string(install_dir.join("VERSION"))
+                                                .ok()
+                                                .map(|value| value.trim().to_owned());
                                         if !crate::rollback_restore_satisfied(
                                             installed_after_msi.as_deref(),
                                             intent.previous_version.as_deref(),
@@ -2176,7 +2175,14 @@ fn update_monitor(stopped: &Mutex<bool>) {
                     continue;
                 }
                 let ci_blocked = code_integrity_blocked_since(&state.started_at, &install_dir);
-                match crate::update_action(&state, health_version, health_ok, elapsed, ci_blocked) {
+                match crate::update_action(
+                    &state,
+                    health_version,
+                    health_ok,
+                    health_fresh,
+                    elapsed,
+                    ci_blocked,
+                ) {
                     crate::UpdateAction::Commit => {
                         let mut committed = state;
                         committed.pending = false;
@@ -2200,12 +2206,10 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     crate::RollbackOutcome::Unavailable,
                                 );
                                 let _ = write_update_state(&staged, &state);
-                                log_install_error(
-                                    concat!(
-                                        "update failed; rollback unavailable; ",
-                                        "manual reinstall required",
-                                    ),
-                                );
+                                log_install_error(concat!(
+                                    "update failed; rollback unavailable; ",
+                                    "manual reinstall required",
+                                ));
                             }
                             crate::RollbackPlan::Exhausted => {
                                 state = crate::apply_rollback_outcome(
@@ -2281,10 +2285,8 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                         fs::read_to_string(install_dir.join("VERSION"))
                                             .ok()
                                             .map(|value| value.trim().to_owned());
-                                    let current_hash_matches = intent
-                                        .previous_sha256
-                                        .as_deref()
-                                        .is_some_and(|expected| {
+                                    let current_hash_matches =
+                                        intent.previous_sha256.as_deref().is_some_and(|expected| {
                                             hash_staged_file(&current).is_some_and(|actual| {
                                                 actual.eq_ignore_ascii_case(expected)
                                             })
@@ -2311,10 +2313,9 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                         .rollback_started_at
                                         .as_deref()
                                         .unwrap_or(&intent.started_at);
-                                    let rollback_started_seconds = crate::parse_started_at(
-                                        rollback_started,
-                                    )
-                                    .unwrap_or_default();
+                                    let rollback_started_seconds =
+                                        crate::parse_started_at(rollback_started)
+                                            .unwrap_or_default();
                                     let mut post_health_ok = false;
                                     let mut post_health_version: Option<String> = None;
                                     let mut post_health_fresh = false;

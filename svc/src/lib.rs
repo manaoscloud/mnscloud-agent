@@ -448,8 +448,9 @@ pub fn rollback_plan(
             false,
         ) {
             RollbackRecoveryDecision::Relaunch => RollbackPlan::Attempt,
-            RollbackRecoveryDecision::Fail(detail)
-                if detail == "rollback attempts exhausted" => RollbackPlan::Exhausted,
+            RollbackRecoveryDecision::Fail(detail) if detail == "rollback attempts exhausted" => {
+                RollbackPlan::Exhausted
+            }
             RollbackRecoveryDecision::Fail(_) => RollbackPlan::InvalidPackage,
             RollbackRecoveryDecision::Wait | RollbackRecoveryDecision::Recover => {
                 RollbackPlan::Attempt
@@ -657,6 +658,7 @@ pub fn update_action(
     state: &UpdateState,
     health_version: Option<&str>,
     health_ok: bool,
+    health_fresh: bool,
     elapsed: Duration,
     code_integrity_blocked: bool,
 ) -> UpdateAction {
@@ -668,7 +670,7 @@ pub fn update_action(
     }
     if code_integrity_blocked {
         UpdateAction::Rollback("code-integrity-blocked")
-    } else if health_ok && health_version == Some(state.version.as_str()) {
+    } else if health_ok && health_fresh && health_version == Some(state.version.as_str()) {
         UpdateAction::Commit
     } else if elapsed >= Duration::from_secs(600) {
         UpdateAction::Rollback("health-timeout")
@@ -1183,15 +1185,22 @@ mod tests {
             job_uuid: None,
         };
         assert_eq!(
-            update_action(&state, Some("1"), true, Duration::ZERO, false),
+            update_action(&state, Some("1"), true, true, Duration::ZERO, false),
             UpdateAction::Commit
         );
         assert_eq!(
-            update_action(&state, Some("2"), true, Duration::from_secs(600), false),
+            update_action(
+                &state,
+                Some("2"),
+                true,
+                true,
+                Duration::from_secs(600),
+                false,
+            ),
             UpdateAction::Rollback("health-timeout")
         );
         assert_eq!(
-            update_action(&state, None, false, Duration::ZERO, true),
+            update_action(&state, None, false, false, Duration::ZERO, true),
             UpdateAction::Rollback("code-integrity-blocked")
         );
     }
@@ -1223,8 +1232,8 @@ mod tests {
         assert_eq!(state.failure_reasons, ["code-integrity-blocked"]);
         assert_eq!(state.reason_detail.as_deref(), Some("rollback MSI started"));
 
-        let reloaded: UpdateState = serde_json::from_str(&serde_json::to_string(&state).unwrap())
-            .unwrap();
+        let reloaded: UpdateState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(reloaded.rollback_attempts, 1);
         assert_eq!(reloaded.rollback_started_at.as_deref(), Some("200"));
         assert_eq!(reloaded.reason_code, state.reason_code);
@@ -1317,14 +1326,8 @@ mod tests {
     #[test]
     fn restored_previous_acceptance_is_idempotent_and_keeps_trigger_reason() {
         let state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
-        let recovery = accept_restored_previous(
-            state,
-            Some("1.2.2"),
-            Some("1.2.2"),
-            true,
-            true,
-            false,
-        );
+        let recovery =
+            accept_restored_previous(state, Some("1.2.2"), Some("1.2.2"), true, true, false);
         let RollbackRecovery::Complete(completed) = recovery else {
             panic!("expected completed rollback recovery");
         };
@@ -1345,14 +1348,7 @@ mod tests {
     fn blocked_restored_version_fails_rollback_and_keeps_reasons() {
         let state = begin_rollback(rollback_test_state(), "health-timeout", "200");
         assert_eq!(
-            accept_restored_previous(
-                state,
-                Some("1.2.2"),
-                Some("1.2.2"),
-                true,
-                true,
-                true,
-            ),
+            accept_restored_previous(state, Some("1.2.2"), Some("1.2.2"), true, true, true,),
             RollbackRecovery::StillWaiting
         );
         let failed = apply_rollback_outcome(
@@ -1441,7 +1437,10 @@ mod tests {
         ));
         let mut state = rollback_test_state();
         state = begin_rollback(state, "code-integrity-blocked", "200");
-        assert_eq!(rollback_plan(&state, false, false), RollbackPlan::Unavailable);
+        assert_eq!(
+            rollback_plan(&state, false, false),
+            RollbackPlan::Unavailable
+        );
     }
 
     #[test]
@@ -1465,13 +1464,24 @@ mod tests {
         state.rollback = true;
         state.rollback_started_at = Some("500".into());
         assert_eq!(
-            update_action(&state, Some("1.2.3"), true, Duration::from_secs(1), false),
+            update_action(
+                &state,
+                Some("1.2.3"),
+                true,
+                true,
+                Duration::from_secs(1),
+                false,
+            ),
             UpdateAction::Wait
         );
-        assert_eq!(elapsed_since(state.rollback_started_at.as_deref().unwrap(), 1_099),
-            Some(Duration::from_secs(599)));
-        assert_eq!(elapsed_since(state.rollback_started_at.as_deref().unwrap(), 1_100),
-            Some(Duration::from_secs(600)));
+        assert_eq!(
+            elapsed_since(state.rollback_started_at.as_deref().unwrap(), 1_099),
+            Some(Duration::from_secs(599))
+        );
+        assert_eq!(
+            elapsed_since(state.rollback_started_at.as_deref().unwrap(), 1_100),
+            Some(Duration::from_secs(600))
+        );
     }
 
     #[test]
