@@ -14,6 +14,7 @@ plans = [
 for platform, installer, pattern in plans:
     names = re.findall(pattern, (root / "scripts" / installer).read_text())
     assert "main.ts" in names, f"{platform}: runtime copy instructions not found"
+    assert "journal-ship.ts" in names, f"{platform}: journal shipper is not packaged"
     with tempfile.TemporaryDirectory() as temporary:
         for name in names:
             shutil.copyfile(root / name, Path(temporary) / name)

@@ -27,6 +27,22 @@ still preview support until a signed release is verified on real hosts; see `doc
    assignments.
 9. The Agent runs the job locally and reports success or failure.
 
+## Agent journal shipping
+
+On Linux hosts with `journalctl`, the Agent declares `mnscloud.logs.journal.ship.v1`. It polls
+`GET /api/v1/agent/logs/journal-config` every 60 seconds (with small jitter) and applies a new
+configuration only when its `revision` changes. The API response is the complete pull contract. Each
+source contains exactly `sourceUUID`, `sourceAddress`, `nodeAddress`, `nodePort`, `caPem`,
+`caFingerprint`, `minPriority`, `unitsAllow`, `unitsDeny`, `rateLimit`, and `sourceRevision`, plus
+the top-level `revision`. Missing or unavailable configuration leaves journal shipping stopped.
+
+For each configured source the Agent follows journald JSON with a persisted cursor, masks secrets,
+applies the filters and token-bucket limit, then sends RFC5424 octet-counted messages over TLS. The
+server CA is verified and pinned by the delivered fingerprint; the payload cannot choose arbitrary
+commands, units, destinations or tenants. Journal shipping is stopped when the configuration is
+empty or revoked. Shipper counters remain internal Agent diagnostics and are not part of the
+heartbeat contract.
+
 ## Windows Event Log telemetry
 
 On Windows, the Agent declares `windows.eventlog.read` when the native helper is available and polls

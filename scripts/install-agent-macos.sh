@@ -369,6 +369,7 @@ main() {
   run "cp '${AGENT_SOURCE_DIR}/pabx-freeswitch-user-agent.ts' '${install_dir}/pabx-freeswitch-user-agent.ts'"
   run "cp '${AGENT_SOURCE_DIR}/pabx-events.ts' '${install_dir}/pabx-events.ts'"
   run "cp '${AGENT_SOURCE_DIR}/logs-refresh.ts' '${install_dir}/logs-refresh.ts'"
+  run "cp '${AGENT_SOURCE_DIR}/journal-ship.ts' '${install_dir}/journal-ship.ts'"
   run "cp '${AGENT_SOURCE_DIR}/dns-probe.ts' '${install_dir}/dns-probe.ts'"
   run "cp '${AGENT_SOURCE_DIR}/dns-monitor.ts' '${install_dir}/dns-monitor.ts'"
   run "cp '${AGENT_SOURCE_DIR}/job-report.ts' '${install_dir}/job-report.ts'"

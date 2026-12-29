@@ -94,6 +94,7 @@ import {
   runtimeReconcileProductAvailable,
 } from "./runtime-reconcile.ts";
 import { LOGS_REFRESH_JOB_TYPE, runLogsRefresh } from "./logs-refresh.ts";
+import { fetchJournalConfig, JOURNAL_SHIP_CAPABILITY, JournalShipManager } from "./journal-ship.ts";
 import {
   denoProbeDeps,
   DNS_PROBE_CAPABILITY,
@@ -525,6 +526,8 @@ export async function ispEdgeEnabled(
 }
 
 async function applyRuntimeCapabilities(config: AgentConfig) {
+  config.capabilities[JOURNAL_SHIP_CAPABILITY] = !IS_WINDOWS && !IS_MACOS &&
+    (await commandAvailable("journalctl")) !== null;
   config.capabilities["mnscloud.filesystem.transfer.v1"] = !IS_WINDOWS &&
     await isExecutableFile("/usr/bin/python3") &&
     await isExecutableFile("/opt/mnscloud/agent/filesystem-transfer.py");
@@ -729,7 +732,7 @@ async function loadKeyValueEnv(path: string): Promise<Record<string, string>> {
   }
 }
 
-function envBoolean(value: string | undefined, fallback: boolean) {
+function _envBoolean(value: string | undefined, fallback: boolean) {
   const normalized = (value ?? "").trim().toLowerCase();
   if (["1", "true", "yes", "y", "on"].includes(normalized)) return true;
   if (["0", "false", "no", "n", "off"].includes(normalized)) return false;
@@ -1734,7 +1737,6 @@ const securityInventory = new SecurityInventory({
 // Runtime updates and housekeeping of one product never overlap (storage-guard.ts).
 const productLocks = new ProductLocks();
 const HOUSEKEEPING_STATE_FILE = "/var/lib/mnscloud/agent/housekeeping.json";
-
 /** Installed runtime products whose updates this Agent runs (Linux only). */
 async function installedRuntimeProducts(config: AgentConfig) {
   const installed: { product: string; repoDir: string }[] = [];
@@ -2753,7 +2755,7 @@ function commandOutputFailed(result: { code: number; stdout: string; stderr: str
   );
 }
 
-function freeswitchGatewayState(output: string) {
+function _freeswitchGatewayState(output: string) {
   return output.match(/^\s*State\s+([^\s]+)/mi)?.[1]?.toUpperCase() ?? null;
 }
 
@@ -3190,7 +3192,7 @@ async function executePabxCommandJobInner(
       let unregisterArgs: string[] = [];
       let reconcileCommand = "";
       let reconcileArgs: string[] = [];
-      let unregistrationState: string | null = null;
+      const unregistrationState: string | null = null;
 
       if (engine === "asterisk") {
         if (!config.capabilities["voip.asterisk.manage"]) {
@@ -5319,7 +5321,7 @@ async function scheduleMacosAgentUpdate(config: AgentConfig, targetRef: string) 
 }
 
 async function scheduleWindowsAgentUpdate(
-  config: AgentConfig,
+  _config: AgentConfig,
   targetRef: string,
 ) {
   const updatesDir = `${PROGRAM_DATA}\\MNSCloud\\Agent\\updates`;
@@ -5458,11 +5460,11 @@ async function executeRuntimeUpdateJob(
       result = outcome;
     }
 
-    async function runProductUpdateCommand(
+    const runProductUpdateCommand = async (
       bundlePath: string | null,
       repoDir: string,
       updateCommand: NonNullable<NonNullable<typeof target>["command"]>,
-    ) {
+    ) => {
       const command = [
         `export MNSCLOUD_RUNTIME_UPDATE_IN_PROGRESS=1`,
         `export MNSCLOUD_RUNTIME_UPDATE_JOB_UUID=${shellQuote(job.jobUUID)}`,
@@ -5475,7 +5477,7 @@ async function executeRuntimeUpdateJob(
         ["-lc", command],
         Math.max(config.commandTimeoutMs, 3_600_000),
       );
-    }
+    };
 
     if (result.code !== 0) {
       const stdout = diagnosticOutput(result.stdout);
@@ -9466,6 +9468,19 @@ async function main() {
       clearTimeout(timer);
     }
   }, (level, message, extra) => log(level, message, extra));
+  const journalShipManager = new JournalShipManager(config.agentTokenFile);
+  const shutdownController = new AbortController();
+  if (!IS_WINDOWS) {
+    const shutdown = () => {
+      journalShipManager.close();
+      shutdownController.abort();
+    };
+    Deno.addSignalListener("SIGTERM", shutdown);
+    Deno.addSignalListener("SIGINT", shutdown);
+  }
+  let lastJournalConfig = 0;
+  let journalConfigBackoffMs = 60_000;
+  let journalConfigFailureStep = 0;
   const housekeepingCycle = new HousekeepingCycle({
     products: () => installedRuntimeProducts(config),
     extra: () => schemaArtifactsHousekeeping(config),
@@ -9513,6 +9528,7 @@ async function main() {
       },
       Math.max(1000, Math.min(config.pollIntervalMs, config.heartbeatIntervalMs)),
       reportError("heartbeat"),
+      shutdownController.signal,
     ),
     runLane(
       async () => {
@@ -9531,6 +9547,55 @@ async function main() {
       // The API long-poll already waited for work; an older API answers at once (normal interval).
       () => jobLongPoll ? 1000 : Math.max(1000, config.pollIntervalMs),
       reportError("jobs"),
+      shutdownController.signal,
+    ),
+    runLane(
+      async () => {
+        if (!config.capabilities[JOURNAL_SHIP_CAPABILITY]) {
+          journalShipManager.close();
+          return;
+        }
+        const now = Date.now();
+        if (now < lastJournalConfig) return;
+        const agentToken = await optionalRead(config.agentTokenFile);
+        if (!agentToken) return;
+        try {
+          const journalConfig = await fetchJournalConfig(
+            config.apiBase,
+            agentToken,
+            agentUUID,
+            config.requestTimeoutMs,
+          );
+          await journalShipManager.apply(journalConfig, agentToken);
+          log("debug", "Journal shipper stats.", journalShipManager.stats());
+          if (journalConfig.unavailable) {
+            journalShipManager.close();
+            lastJournalConfig = now + 15 * 60_000;
+            journalConfigBackoffMs = 15 * 60_000;
+            if (journalConfigFailureStep !== 15 * 60_000) {
+              log("warn", "Journal config route is unavailable; journal shipping is stopped.");
+              journalConfigFailureStep = 15 * 60_000;
+            }
+            return;
+          }
+          journalConfigBackoffMs = 60_000;
+          journalConfigFailureStep = 0;
+          lastJournalConfig = now + 60_000 +
+            (crypto.getRandomValues(new Uint32Array(1))[0] % 20_001) -
+            10_000;
+        } catch (error) {
+          const retryInMs = journalConfigBackoffMs;
+          lastJournalConfig = now + retryInMs;
+          journalConfigBackoffMs = Math.min(retryInMs * 2, 15 * 60_000);
+          if (journalConfigFailureStep !== retryInMs) {
+            log("warn", "Journal config fetch failed; retrying with backoff.", String(error));
+            journalConfigFailureStep = retryInMs;
+          }
+        }
+      },
+      1000,
+      reportError("journal shipper"),
+      shutdownController.signal,
     ),
     // Daily (24 h + jitter) retention of every installed runtime product (Linux runtime hosts).
     ...(IS_WINDOWS || IS_MACOS ? [] : [
@@ -9540,6 +9605,7 @@ async function main() {
         },
         60_000,
         reportError("housekeeping"),
+        shutdownController.signal,
       ),
     ]),
     // Collects only when enabled and due (24 h + jitter or a package change); never in the heartbeat.
@@ -9549,6 +9615,7 @@ async function main() {
       },
       60_000,
       reportError("security inventory"),
+      shutdownController.signal,
     ),
     ...(IS_WINDOWS
       ? [
@@ -9560,6 +9627,7 @@ async function main() {
           },
           config.eventlogIntervalMs,
           reportError("Windows Event Log"),
+          shutdownController.signal,
         ),
       ]
       : []),
