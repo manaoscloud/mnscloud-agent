@@ -240,6 +240,10 @@ jobs:
 
   windows-metrics:
     name: Windows host telemetry
+    # Run after the cargo jobs: in parallel with two cold Rust builds the host-metrics test's
+    # PowerShell collection misses its budget on the single Windows builder. Still runs when they fail.
+    needs: [windows-package, windows-svc]
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
