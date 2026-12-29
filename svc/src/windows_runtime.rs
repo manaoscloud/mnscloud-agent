@@ -1398,14 +1398,22 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
     let hash = validated.sha256.as_str();
     let version = validated.version.as_str();
     let job_uuid = validated.job_uuid;
-    let candidate = match open_update_candidate(Path::new(path)) {
-        Ok(file) => file,
-        Err(message) => return fail(message),
-    };
     let install_dir = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\MNSCloud\Agent"));
+    let installed_version = match fs::read_to_string(install_dir.join("VERSION")) {
+        Ok(value) => value,
+        Err(_) => return fail("cannot determine installed version"),
+    };
+    if let Err(message) = crate::validate_forward_update_version(installed_version.trim(), version)
+    {
+        return fail(message);
+    }
+    let candidate = match open_update_candidate(Path::new(path)) {
+        Ok(file) => file,
+        Err(message) => return fail(message),
+    };
     let staged = install_dir.join("staged");
     if !ensure_staged_dir(&staged) {
         return fail("cannot create protected staging directory");
@@ -1484,7 +1492,7 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         restore();
         return fail("cannot write update state");
     }
-    if let Err(reason) = launch_update_msi(&destination) {
+    if let Err(reason) = launch_update_msi(&destination, false) {
         restore();
         return fail(&reason);
     }
@@ -1519,27 +1527,20 @@ fn code_integrity_blocked_since(started_at: &str, install_dir: &Path) -> bool {
     false
 }
 
-fn launch_update_msi(package: &Path) -> Result<Child, String> {
+fn launch_update_msi(package: &Path, rollback: bool) -> Result<Child, String> {
     let log_dir = Path::new(r"C:\ProgramData\MNSCloud\Agent\logs");
     fs::create_dir_all(log_dir)
         .map_err(|error| format!("cannot create msiexec log directory: {error}"))?;
     let log_path = log_dir.join("update-msi.log");
     let package_text = package.to_string_lossy().into_owned();
     let log_text = log_path.to_string_lossy().into_owned();
-    let arguments = [
-        "/i",
-        package_text.as_str(),
-        "/qn",
-        "/norestart",
-        "/l*v",
-        log_text.as_str(),
-    ];
+    let arguments = crate::windows_update_msi_args(&package_text, &log_text, rollback);
     let command_line = format!("msiexec.exe {}", arguments.join(" "));
     let command_log = log_dir.join("update-msi-command.log");
     fs::write(&command_log, format!("{command_line}\n"))
         .map_err(|error| format!("cannot write msiexec command log: {error}"))?;
     Command::new("msiexec.exe")
-        .args(arguments)
+        .args(&arguments)
         // The MSI upgrades both services, including this helper. Keep msiexec outside the
         // helper's service process/job lifetime so the install survives service replacement.
         .creation_flags(0x0000_0008 | 0x0000_0200 | 0x0100_0000)
@@ -1956,10 +1957,11 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                 });
                             }
                             crate::RollbackPlan::Attempt => {
-                                let result = launch_update_msi(&previous).and_then(|mut child| {
-                                    wait_for_exit(&mut child, 1200)
-                                        .map_err(|error| error.to_string())
-                                });
+                                let result =
+                                    launch_update_msi(&previous, true).and_then(|mut child| {
+                                        wait_for_exit(&mut child, 1200)
+                                            .map_err(|error| error.to_string())
+                                    });
                                 if matches!(result, Ok(Some(0 | 3010))) {
                                     // The verified previous package becomes the known-good current.msi;
                                     // the failed candidate is discarded.

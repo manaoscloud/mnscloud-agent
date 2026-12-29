@@ -61,6 +61,10 @@ waits for the previous version's fresh healthy heartbeat. Keep the previous MSI 
 reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`; `-KeepState`
 retains identity state.
 
+Forward helper applies must target a strictly newer version than the installed `VERSION` file.
+Downgrades are permitted only through the helper's rollback property with its hash- and
+signature-verified staged `previous.msi`; the MSI refuses other downgrades.
+
 CrowdSec must be installed by a Windows administrator, including Chocolatey and the CrowdSec Windows
 Firewall remediation component. The LocalSystem helper never installs packages or bootstraps
 Chocolatey from the internet; it manages an existing CrowdSec installation only. The signed Windows
