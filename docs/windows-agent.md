@@ -131,7 +131,9 @@ into a fresh directory under `%ProgramData%\MNSCloud` that only SYSTEM and Admin
 and runs `msiexec` only for a `Valid` Authenticode signature whose thumbprint is in the required
 `-SignerThumbprint` list (`MNSCLOUD_AGENT_SIGNER_THUMBPRINT`; the App install command supplies it).
 A staged MSI becomes the rollback package only after its update committed; a failed candidate is
-discarded, and a successful rollback restores the verified previous MSI as the current package.
+discarded, and a successful rollback restores the verified previous MSI as the current package. The
+helper persists the rollback attempt before running the previous MSI and completes it after its own
+restart.
 
 The Windows CI lifecycle test builds a second, higher-version MSI with the same ephemeral signing
 certificate, serves it from a mock release endpoint, queues it as a `runtime.update` job, and waits

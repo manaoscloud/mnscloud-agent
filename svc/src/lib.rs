@@ -236,6 +236,8 @@ pub struct UpdateState {
     pub version: String,
     #[serde(rename = "startedAt")]
     pub started_at: String,
+    #[serde(default, rename = "rollbackStartedAt")]
+    pub rollback_started_at: Option<String>,
     pub rollback: bool,
     #[serde(default, rename = "rollbackAttempts")]
     pub rollback_attempts: u8,
@@ -352,6 +354,72 @@ pub fn record_update_reason(state: &mut UpdateState, reason: &str) {
 
 pub const MAX_ROLLBACK_ATTEMPTS: u8 = 3;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RollbackRecoveryDecision {
+    Wait,
+    Relaunch,
+    Fail(String),
+    Recover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackFileOperation {
+    Succeeded,
+    NotFound,
+    NotAttempted,
+    Failed,
+}
+
+/// Decide what a pending rollback should do after a helper restart or an MSI failure.
+///
+/// The caller only passes `installed_previous = true` after the restored package has also
+/// satisfied `rollback_restore_satisfied`.
+pub fn rollback_recovery_decision(
+    installed_previous: bool,
+    msi_in_progress: bool,
+    previous_verified: bool,
+    attempts: u8,
+    max_attempts: u8,
+    rollback_deadline_elapsed: bool,
+) -> RollbackRecoveryDecision {
+    if installed_previous {
+        return RollbackRecoveryDecision::Recover;
+    }
+    if msi_in_progress {
+        if rollback_deadline_elapsed {
+            return RollbackRecoveryDecision::Fail("windows installer busy".into());
+        }
+        return RollbackRecoveryDecision::Wait;
+    }
+    if !previous_verified {
+        return RollbackRecoveryDecision::Fail(
+            "previous.msi hash or signature verification failed".into(),
+        );
+    }
+    if attempts >= max_attempts {
+        return RollbackRecoveryDecision::Fail("rollback attempts exhausted".into());
+    }
+    RollbackRecoveryDecision::Relaunch
+}
+
+pub fn timestamp_is_strictly_after(timestamp_seconds: u64, after_seconds: u64) -> bool {
+    timestamp_seconds > after_seconds
+}
+
+/// Persist the state transition that makes one rollback attempt durable before starting MSI.
+pub fn begin_rollback(
+    mut state: UpdateState,
+    trigger_reason: &str,
+    rollback_started_at: &str,
+) -> UpdateState {
+    record_update_reason(&mut state, trigger_reason);
+    state.rollback = true;
+    state.rollback_started_at = Some(rollback_started_at.to_owned());
+    state.rollback_attempts = state.rollback_attempts.saturating_add(1);
+    state.reason_detail = Some("rollback MSI started".into());
+    state
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RollbackPlan {
     Attempt,
@@ -367,13 +435,88 @@ pub fn rollback_plan(
 ) -> RollbackPlan {
     if !previous_exists || state.previous_sha256.is_none() {
         RollbackPlan::Unavailable
-    } else if state.rollback_attempts >= MAX_ROLLBACK_ATTEMPTS {
-        RollbackPlan::Exhausted
-    } else if !previous_verified {
-        RollbackPlan::InvalidPackage
     } else {
-        RollbackPlan::Attempt
+        match rollback_recovery_decision(
+            false,
+            false,
+            previous_verified,
+            state.rollback_attempts,
+            MAX_ROLLBACK_ATTEMPTS,
+            false,
+        ) {
+            RollbackRecoveryDecision::Relaunch => RollbackPlan::Attempt,
+            RollbackRecoveryDecision::Fail(detail) if detail == "rollback attempts exhausted" => {
+                RollbackPlan::Exhausted
+            }
+            RollbackRecoveryDecision::Fail(_) => RollbackPlan::InvalidPackage,
+            RollbackRecoveryDecision::Wait | RollbackRecoveryDecision::Recover => {
+                RollbackPlan::Attempt
+            }
+        }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
+pub enum RollbackRecovery {
+    NotRollback,
+    StillWaiting,
+    Complete(UpdateState),
+}
+
+/// Accept a rollback that completed before the helper was replaced. The package file may already
+/// have been restored by the previous helper, so installed VERSION is the recovery authority.
+pub fn accept_restored_previous(
+    mut state: UpdateState,
+    installed_version: Option<&str>,
+    health_version: Option<&str>,
+    health_ok: bool,
+    health_fresh: bool,
+    code_integrity_blocked: bool,
+) -> RollbackRecovery {
+    let Some(previous) = state.previous_version.as_deref() else {
+        return RollbackRecovery::NotRollback;
+    };
+    if !state.pending || !state.rollback {
+        return RollbackRecovery::NotRollback;
+    }
+    if installed_version != Some(previous) {
+        return RollbackRecovery::NotRollback;
+    }
+    if code_integrity_blocked || !health_ok || !health_fresh || health_version != Some(previous) {
+        return RollbackRecovery::StillWaiting;
+    }
+
+    state.pending = false;
+    state.failed = true;
+    state.rollback = true;
+    state.previous_sha256 = None;
+    state.reason_detail = Some("rolled back to the previous version".into());
+    RollbackRecovery::Complete(state)
+}
+
+/// Whether the rollback package has already been restored, including after a helper restart.
+pub fn rollback_restore_satisfied(
+    installed_version: Option<&str>,
+    previous_version: Option<&str>,
+    remove_outcome: RollbackFileOperation,
+    rename_outcome: RollbackFileOperation,
+    current_hash_matches: bool,
+) -> bool {
+    previous_version.is_some_and(|expected| {
+        installed_version == Some(expected)
+            && current_hash_matches
+            && matches!(
+                remove_outcome,
+                RollbackFileOperation::Succeeded
+                    | RollbackFileOperation::NotFound
+                    | RollbackFileOperation::NotAttempted
+            )
+            && matches!(
+                rename_outcome,
+                RollbackFileOperation::Succeeded | RollbackFileOperation::NotAttempted
+            )
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,6 +525,7 @@ pub enum RollbackOutcome {
     Exhausted,
     InvalidPackage,
     MsiFailed(String),
+    Failed(String),
     Restored {
         file_restored: bool,
         health_ok: bool,
@@ -414,22 +558,25 @@ pub fn apply_rollback_outcome(mut state: UpdateState, outcome: RollbackOutcome) 
         }
         RollbackOutcome::InvalidPackage => {
             state.rollback_attempts = state.rollback_attempts.saturating_add(1);
-            if state.rollback_attempts >= MAX_ROLLBACK_ATTEMPTS {
-                state.pending = false;
-                state.failed = true;
-                record_update_reason(&mut state, "rollback-failed");
-                state.reason_detail =
-                    Some("previous.msi hash or signature verification failed".into());
-            }
+            state.pending = false;
+            state.failed = true;
+            record_update_reason(&mut state, "rollback-failed");
+            state.reason_detail = Some("previous.msi hash or signature verification failed".into());
         }
         RollbackOutcome::MsiFailed(detail) => {
-            state.rollback_attempts = state.rollback_attempts.saturating_add(1);
+            state.reason_detail = Some(detail.clone());
             if state.rollback_attempts >= MAX_ROLLBACK_ATTEMPTS {
                 state.pending = false;
                 state.failed = true;
                 record_update_reason(&mut state, "rollback-failed");
                 state.reason_detail = Some(detail);
             }
+        }
+        RollbackOutcome::Failed(detail) => {
+            state.pending = false;
+            state.failed = true;
+            record_update_reason(&mut state, "rollback-failed");
+            state.reason_detail = Some(detail);
         }
         RollbackOutcome::Restored {
             file_restored,
@@ -509,15 +656,19 @@ pub fn update_action(
     state: &UpdateState,
     health_version: Option<&str>,
     health_ok: bool,
+    health_fresh: bool,
     elapsed: Duration,
     code_integrity_blocked: bool,
 ) -> UpdateAction {
     if !state.pending {
         return UpdateAction::Wait;
     }
+    if state.rollback {
+        return UpdateAction::Wait;
+    }
     if code_integrity_blocked {
         UpdateAction::Rollback("code-integrity-blocked")
-    } else if health_ok && health_version == Some(state.version.as_str()) {
+    } else if health_ok && health_fresh && health_version == Some(state.version.as_str()) {
         UpdateAction::Commit
     } else if elapsed >= Duration::from_secs(600) {
         UpdateAction::Rollback("health-timeout")
@@ -719,6 +870,13 @@ fn valid_rfc3339(value: &str) -> bool {
             && suffix.as_bytes()[4..6].iter().all(u8::is_ascii_digit))
 }
 
+fn valid_unix_seconds(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 20
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+}
+
 fn bounded_printable(value: &str, limit: usize) -> String {
     value
         .chars()
@@ -787,6 +945,13 @@ pub fn sanitize_update_state(state: Option<&UpdateState>) -> Result<Value, &'sta
     });
     if valid_rfc3339(&state.started_at) {
         response["startedAt"] = Value::String(state.started_at.to_owned());
+    }
+    if let Some(value) = state
+        .rollback_started_at
+        .as_deref()
+        .filter(|value| valid_unix_seconds(value))
+    {
+        response["rollbackStartedAt"] = Value::String(value.to_owned());
     }
     Ok(response)
 }
@@ -1006,6 +1171,7 @@ mod tests {
             pending: true,
             version: "1".into(),
             started_at: "100".into(),
+            rollback_started_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: None,
@@ -1017,16 +1183,261 @@ mod tests {
             job_uuid: None,
         };
         assert_eq!(
-            update_action(&state, Some("1"), true, Duration::ZERO, false),
+            update_action(&state, Some("1"), true, true, Duration::ZERO, false),
             UpdateAction::Commit
         );
         assert_eq!(
-            update_action(&state, Some("2"), true, Duration::from_secs(600), false),
+            update_action(
+                &state,
+                Some("2"),
+                true,
+                true,
+                Duration::from_secs(600),
+                false,
+            ),
             UpdateAction::Rollback("health-timeout")
         );
         assert_eq!(
-            update_action(&state, None, false, Duration::ZERO, true),
+            update_action(&state, None, false, false, Duration::ZERO, true),
             UpdateAction::Rollback("code-integrity-blocked")
+        );
+    }
+
+    fn rollback_test_state() -> UpdateState {
+        UpdateState {
+            pending: true,
+            version: "1.2.3".into(),
+            started_at: "100".into(),
+            rollback_started_at: None,
+            rollback: false,
+            rollback_attempts: 0,
+            previous_sha256: Some("a".repeat(64)),
+            previous_version: Some("1.2.2".into()),
+            failed: false,
+            reason_code: None,
+            failure_reasons: vec![],
+            reason_detail: None,
+            job_uuid: Some("job-rollback".into()),
+        }
+    }
+
+    #[test]
+    fn begin_rollback_persists_one_attempt_and_round_trips() {
+        let state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
+        assert!(state.rollback);
+        assert_eq!(state.rollback_attempts, 1);
+        assert_eq!(state.reason_code.as_deref(), Some("code-integrity-blocked"));
+        assert_eq!(state.failure_reasons, ["code-integrity-blocked"]);
+        assert_eq!(state.reason_detail.as_deref(), Some("rollback MSI started"));
+
+        let reloaded: UpdateState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(reloaded.rollback_attempts, 1);
+        assert_eq!(reloaded.rollback_started_at.as_deref(), Some("200"));
+        assert_eq!(reloaded.reason_code, state.reason_code);
+        assert_eq!(reloaded.job_uuid, Some("job-rollback".into()));
+    }
+
+    #[test]
+    fn rollback_attempt_is_bounded_after_persisted_intent() {
+        let mut state = rollback_test_state();
+        state.rollback_attempts = MAX_ROLLBACK_ATTEMPTS;
+        assert_eq!(rollback_plan(&state, true, true), RollbackPlan::Exhausted);
+    }
+
+    #[test]
+    fn rollback_recovery_decision_covers_wait_relaunch_fail_and_recover() {
+        assert_eq!(
+            rollback_recovery_decision(false, true, true, 1, MAX_ROLLBACK_ATTEMPTS, true),
+            RollbackRecoveryDecision::Fail("windows installer busy".into())
+        );
+        assert_eq!(
+            rollback_recovery_decision(false, true, true, 1, MAX_ROLLBACK_ATTEMPTS, false),
+            RollbackRecoveryDecision::Wait
+        );
+        assert_eq!(
+            rollback_recovery_decision(false, false, true, 1, MAX_ROLLBACK_ATTEMPTS, false),
+            RollbackRecoveryDecision::Relaunch
+        );
+        assert_eq!(
+            rollback_recovery_decision(true, false, false, 1, MAX_ROLLBACK_ATTEMPTS, false),
+            RollbackRecoveryDecision::Recover
+        );
+        assert_eq!(
+            rollback_recovery_decision(false, false, false, 1, MAX_ROLLBACK_ATTEMPTS, true),
+            RollbackRecoveryDecision::Fail(
+                "previous.msi hash or signature verification failed".into()
+            )
+        );
+        assert_eq!(
+            rollback_recovery_decision(
+                false,
+                false,
+                true,
+                MAX_ROLLBACK_ATTEMPTS,
+                MAX_ROLLBACK_ATTEMPTS,
+                true,
+            ),
+            RollbackRecoveryDecision::Fail("rollback attempts exhausted".into())
+        );
+    }
+
+    #[test]
+    fn rollback_recovery_relaunches_after_msi_failure_until_bound() {
+        let mut state = begin_rollback(rollback_test_state(), "health-timeout", "200");
+        state = apply_rollback_outcome(
+            state,
+            RollbackOutcome::MsiFailed("rollback MSI failed: exit 1603".into()),
+        );
+        assert_eq!(state.rollback_attempts, 1);
+        assert_eq!(
+            rollback_recovery_decision(
+                false,
+                false,
+                true,
+                state.rollback_attempts,
+                MAX_ROLLBACK_ATTEMPTS,
+                true,
+            ),
+            RollbackRecoveryDecision::Relaunch
+        );
+        state.rollback_attempts = MAX_ROLLBACK_ATTEMPTS;
+        assert!(matches!(
+            rollback_recovery_decision(
+                false,
+                false,
+                true,
+                state.rollback_attempts,
+                MAX_ROLLBACK_ATTEMPTS,
+                true,
+            ),
+            RollbackRecoveryDecision::Fail(_)
+        ));
+    }
+
+    #[test]
+    fn health_timestamp_equal_to_rollback_start_is_not_fresh() {
+        assert!(!timestamp_is_strictly_after(200, 200));
+        assert!(timestamp_is_strictly_after(201, 200));
+    }
+
+    #[test]
+    fn restored_previous_acceptance_is_idempotent_and_keeps_trigger_reason() {
+        let state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
+        let recovery =
+            accept_restored_previous(state, Some("1.2.2"), Some("1.2.2"), true, true, false);
+        let RollbackRecovery::Complete(completed) = recovery else {
+            panic!("expected completed rollback recovery");
+        };
+        assert!(!completed.pending && completed.failed && completed.rollback);
+        assert_eq!(
+            completed.reason_code.as_deref(),
+            Some("code-integrity-blocked")
+        );
+        assert_eq!(completed.failure_reasons, ["code-integrity-blocked"]);
+        assert_eq!(
+            completed.reason_detail.as_deref(),
+            Some("rolled back to the previous version")
+        );
+        assert_eq!(completed.previous_sha256, None);
+    }
+
+    #[test]
+    fn blocked_restored_version_fails_rollback_and_keeps_reasons() {
+        let state = begin_rollback(rollback_test_state(), "health-timeout", "200");
+        assert_eq!(
+            accept_restored_previous(state, Some("1.2.2"), Some("1.2.2"), true, true, true,),
+            RollbackRecovery::StillWaiting
+        );
+        let failed = apply_rollback_outcome(
+            begin_rollback(rollback_test_state(), "health-timeout", "200"),
+            RollbackOutcome::Restored {
+                file_restored: true,
+                health_ok: true,
+                health_version: Some("1.2.2".into()),
+                health_fresh: true,
+                code_integrity_blocked: true,
+            },
+        );
+        assert!(failed.failed && !failed.pending);
+        assert!(failed.failure_reasons.contains(&"health-timeout".into()));
+        assert!(failed.failure_reasons.contains(&"rollback-failed".into()));
+    }
+
+    #[test]
+    fn restored_previous_acceptance_waits_for_fresh_healthy_health() {
+        let state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
+        assert_eq!(
+            accept_restored_previous(
+                state.clone(),
+                Some("1.2.2"),
+                Some("1.2.2"),
+                false,
+                true,
+                false,
+            ),
+            RollbackRecovery::StillWaiting
+        );
+        assert_eq!(
+            accept_restored_previous(state, Some("1.2.2"), Some("1.2.2"), true, false, false),
+            RollbackRecovery::StillWaiting
+        );
+        let state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
+        assert_eq!(
+            accept_restored_previous(state, Some("1.2.2"), Some("1.2.3"), true, true, false),
+            RollbackRecovery::StillWaiting
+        );
+    }
+
+    #[test]
+    fn restored_version_allows_missing_previous_package_but_other_versions_do_not() {
+        assert!(rollback_restore_satisfied(
+            Some("1.2.2"),
+            Some("1.2.2"),
+            RollbackFileOperation::NotAttempted,
+            RollbackFileOperation::NotAttempted,
+            true,
+        ));
+        assert!(!rollback_restore_satisfied(
+            Some("1.2.3"),
+            Some("1.2.2"),
+            RollbackFileOperation::Succeeded,
+            RollbackFileOperation::Succeeded,
+            true,
+        ));
+        assert!(!rollback_restore_satisfied(
+            Some("1.2.2"),
+            Some("1.2.2"),
+            RollbackFileOperation::Succeeded,
+            RollbackFileOperation::Succeeded,
+            false,
+        ));
+        assert!(!rollback_restore_satisfied(
+            Some("1.2.2"),
+            Some("1.2.2"),
+            RollbackFileOperation::Failed,
+            RollbackFileOperation::Succeeded,
+            true,
+        ));
+        assert!(!rollback_restore_satisfied(
+            Some("1.2.2"),
+            Some("1.2.2"),
+            RollbackFileOperation::NotFound,
+            RollbackFileOperation::Failed,
+            true,
+        ));
+        assert!(rollback_restore_satisfied(
+            Some("1.2.2"),
+            Some("1.2.2"),
+            RollbackFileOperation::NotFound,
+            RollbackFileOperation::Succeeded,
+            true,
+        ));
+        let mut state = rollback_test_state();
+        state = begin_rollback(state, "code-integrity-blocked", "200");
+        assert_eq!(
+            rollback_plan(&state, false, false),
+            RollbackPlan::Unavailable
         );
     }
 
@@ -1043,6 +1454,32 @@ mod tests {
             r"C:\ProgramData\MNSCloud\Agent\installers\crowdsec.msi"
         ));
         assert!(!valid_package_install("powershell", r"C:\temp\x.exe"));
+    }
+
+    #[test]
+    fn rollback_state_never_commits_and_uses_rollback_timestamp() {
+        let mut state = rollback_test_state();
+        state.rollback = true;
+        state.rollback_started_at = Some("500".into());
+        assert_eq!(
+            update_action(
+                &state,
+                Some("1.2.3"),
+                true,
+                true,
+                Duration::from_secs(1),
+                false,
+            ),
+            UpdateAction::Wait
+        );
+        assert_eq!(
+            elapsed_since(state.rollback_started_at.as_deref().unwrap(), 1_099),
+            Some(Duration::from_secs(599))
+        );
+        assert_eq!(
+            elapsed_since(state.rollback_started_at.as_deref().unwrap(), 1_100),
+            Some(Duration::from_secs(600))
+        );
     }
 
     #[test]
@@ -1245,6 +1682,7 @@ mod tests {
             r#"{"pending":false,"version":"1.2.3","startedAt":"100","rollback":false}"#,
         )
         .unwrap();
+        assert_eq!(state.rollback_started_at, None);
         assert!(staged_current_is_known_good(Some(&state)));
         state.failed = true;
         assert!(!staged_current_is_known_good(Some(&state)));
@@ -1283,6 +1721,7 @@ mod tests {
             pending: false,
             version: "1.2.3".into(),
             started_at: "100".into(),
+            rollback_started_at: None,
             rollback: true,
             rollback_attempts: 3,
             previous_sha256: None,
@@ -1388,6 +1827,7 @@ mod tests {
             pending: true,
             version: "1.2.3".into(),
             started_at: "100".into(),
+            rollback_started_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: None,
@@ -1398,17 +1838,19 @@ mod tests {
             reason_detail: None,
             job_uuid: None,
         };
-        record_update_reason(&mut state, "code-integrity-blocked");
+        state = begin_rollback(state, "code-integrity-blocked", "200");
         state = apply_rollback_outcome(
             state,
             RollbackOutcome::MsiFailed("rollback MSI failed: exit code 1603".into()),
         );
         assert_eq!(state.rollback_attempts, 1);
         assert!(state.pending && !state.failed);
+        state = begin_rollback(state, "code-integrity-blocked", "200");
         state = apply_rollback_outcome(
             state,
             RollbackOutcome::MsiFailed("rollback MSI failed: exit code 1603".into()),
         );
+        state = begin_rollback(state, "code-integrity-blocked", "200");
         state = apply_rollback_outcome(
             state,
             RollbackOutcome::MsiFailed("rollback MSI failed: exit code 1603".into()),
@@ -1429,6 +1871,7 @@ mod tests {
             pending: true,
             version: "1.2.3".into(),
             started_at: "100".into(),
+            rollback_started_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: Some("a".repeat(64)),
@@ -1513,6 +1956,7 @@ mod tests {
             pending: true,
             version: "1.2.3".into(),
             started_at: "100".into(),
+            rollback_started_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: Some("a".repeat(64)),
@@ -1546,6 +1990,7 @@ mod tests {
             pending: false,
             version: "1.2.3".into(),
             started_at: "100".into(),
+            rollback_started_at: None,
             rollback: true,
             rollback_attempts: 3,
             previous_sha256: None,
@@ -1558,6 +2003,7 @@ mod tests {
         };
         let value = sanitize_update_state(Some(&state)).unwrap();
         assert!(value.get("startedAt").is_none());
+        assert!(value.get("rollbackStartedAt").is_none());
         assert_eq!(value["reasonCode"], "unknown");
         assert_eq!(
             value["failureReasons"],
@@ -1567,8 +2013,10 @@ mod tests {
 
         let mut rfc3339 = state;
         rfc3339.started_at = "2026-12-28T19:43:43Z".into();
+        rfc3339.rollback_started_at = Some("1798495365".into());
         let value = sanitize_update_state(Some(&rfc3339)).unwrap();
         assert_eq!(value["startedAt"], "2026-12-28T19:43:43Z");
+        assert_eq!(value["rollbackStartedAt"], "1798495365");
     }
 
     #[test]
