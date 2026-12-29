@@ -9580,7 +9580,9 @@ async function main() {
           }
           journalConfigBackoffMs = 60_000;
           journalConfigFailureStep = 0;
-          lastJournalConfig = now + 60_000 + Math.floor((Math.random() * 20_000) - 10_000);
+          lastJournalConfig = now + 60_000 +
+            (crypto.getRandomValues(new Uint32Array(1))[0] % 20_001) -
+            10_000;
         } catch (error) {
           const retryInMs = journalConfigBackoffMs;
           lastJournalConfig = now + retryInMs;
