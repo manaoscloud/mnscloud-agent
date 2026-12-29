@@ -1905,6 +1905,33 @@ fn windows_installer_in_progress() -> bool {
     true
 }
 
+/// Make the verified previous package the known-good `current.msi`: remove the failed candidate
+/// (already absent is fine), then rename `previous.msi` over it.
+fn restore_previous_package(
+    previous: &Path,
+    current: &Path,
+) -> (crate::RollbackFileOperation, crate::RollbackFileOperation) {
+    let remove_outcome = match fs::remove_file(current) {
+        Ok(()) => crate::RollbackFileOperation::Succeeded,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::RollbackFileOperation::NotFound
+        }
+        Err(_) => crate::RollbackFileOperation::Failed,
+    };
+    let rename_outcome = if matches!(
+        remove_outcome,
+        crate::RollbackFileOperation::Succeeded | crate::RollbackFileOperation::NotFound
+    ) {
+        match fs::rename(previous, current) {
+            Ok(()) => crate::RollbackFileOperation::Succeeded,
+            Err(_) => crate::RollbackFileOperation::Failed,
+        }
+    } else {
+        crate::RollbackFileOperation::Failed
+    };
+    (remove_outcome, rename_outcome)
+}
+
 fn update_monitor(stopped: &Mutex<bool>) {
     let install_dir = std::env::current_exe()
         .ok()
@@ -2103,27 +2130,8 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                         });
                                     if matches!(result, Ok(Some(0 | 3010))) {
                                         let current = staged.join("current.msi");
-                                        let remove_outcome = match fs::remove_file(&current) {
-                                            Ok(()) => crate::RollbackFileOperation::Succeeded,
-                                            Err(error)
-                                                if error.kind() == std::io::ErrorKind::NotFound =>
-                                            {
-                                                crate::RollbackFileOperation::NotFound
-                                            }
-                                            Err(_) => crate::RollbackFileOperation::Failed,
-                                        };
-                                        let rename_outcome = if matches!(
-                                            remove_outcome,
-                                            crate::RollbackFileOperation::Succeeded
-                                                | crate::RollbackFileOperation::NotFound
-                                        ) {
-                                            match fs::rename(&previous, &current) {
-                                                Ok(()) => crate::RollbackFileOperation::Succeeded,
-                                                Err(_) => crate::RollbackFileOperation::Failed,
-                                            }
-                                        } else {
-                                            crate::RollbackFileOperation::Failed
-                                        };
+                                        let (remove_outcome, rename_outcome) =
+                                            restore_previous_package(&previous, &current);
                                         let current_hash_matches = intent
                                             .previous_sha256
                                             .as_deref()
@@ -2260,27 +2268,8 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     // current.msi;
                                     // the failed candidate is discarded.
                                     let current = staged.join("current.msi");
-                                    let remove_outcome = match fs::remove_file(&current) {
-                                        Ok(()) => crate::RollbackFileOperation::Succeeded,
-                                        Err(error)
-                                            if error.kind() == std::io::ErrorKind::NotFound =>
-                                        {
-                                            crate::RollbackFileOperation::NotFound
-                                        }
-                                        Err(_) => crate::RollbackFileOperation::Failed,
-                                    };
-                                    let rename_outcome = if matches!(
-                                        remove_outcome,
-                                        crate::RollbackFileOperation::Succeeded
-                                            | crate::RollbackFileOperation::NotFound
-                                    ) {
-                                        match fs::rename(&previous, &current) {
-                                            Ok(()) => crate::RollbackFileOperation::Succeeded,
-                                            Err(_) => crate::RollbackFileOperation::Failed,
-                                        }
-                                    } else {
-                                        crate::RollbackFileOperation::Failed
-                                    };
+                                    let (remove_outcome, rename_outcome) =
+                                        restore_previous_package(&previous, &current);
                                     let installed_after_msi =
                                         fs::read_to_string(install_dir.join("VERSION"))
                                             .ok()
