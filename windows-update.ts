@@ -10,6 +10,8 @@ export type WindowsUpdateState = {
   failed?: boolean;
   rollback?: boolean;
   version?: string;
+  startedAt?: string;
+  rollbackStartedAt?: string;
   reasonCode?: string | null;
   failureReasons?: string[];
   reasonDetail?: string | null;
