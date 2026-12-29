@@ -396,9 +396,6 @@ pub fn rollback_recovery_decision(
             "previous.msi hash or signature verification failed".into(),
         );
     }
-    if rollback_deadline_elapsed {
-        return RollbackRecoveryDecision::Fail("rollback package restore failed".into());
-    }
     if attempts >= max_attempts {
         return RollbackRecoveryDecision::Fail("rollback attempts exhausted".into());
     }
