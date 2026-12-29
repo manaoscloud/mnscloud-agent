@@ -460,6 +460,7 @@ pub fn rollback_plan(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum RollbackRecovery {
     NotRollback,
     StillWaiting,

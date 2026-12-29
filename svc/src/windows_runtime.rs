@@ -1891,9 +1891,9 @@ fn health_is_fresh(path: &Path, after_seconds: u64) -> bool {
 
 fn windows_installer_in_progress() -> bool {
     let name = wide(r"Global\_MSIExecute");
-    let Ok(handle) = (unsafe {
-        OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr()))
-    }) else {
+    let Ok(handle) =
+        (unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) })
+    else {
         return false;
     };
     if handle.is_invalid() {
