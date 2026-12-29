@@ -291,6 +291,19 @@ pub enum UpdateAction {
     Rollback(&'static str),
 }
 
+/// `wevtutil qe` arguments for Code Integrity events since `since`. The query must be one
+/// `/q:<query>` argument: `wevtutil` rejects a separate `/q` value with "too many arguments".
+pub fn code_integrity_query_args(event_id: u32, since: &str) -> Vec<String> {
+    vec![
+        "qe".to_owned(),
+        "Microsoft-Windows-CodeIntegrity/Operational".to_owned(),
+        format!("/q:*[System[(EventID={event_id}) and TimeCreated[@SystemTime >= '{since}']]]"),
+        "/f:text".to_owned(),
+        "/rd:true".to_owned(),
+        "/c:20".to_owned(),
+    ]
+}
+
 pub fn code_integrity_event_matches(event_id: u32, message: &str, install_dir: &str) -> bool {
     if !matches!(event_id, 3033 | 3077 | 3118) {
         return false;
@@ -1240,6 +1253,17 @@ mod tests {
             message,
             r"C:\Program Files\MNSCloud\Agent"
         ));
+    }
+
+    #[test]
+    fn code_integrity_query_is_a_single_q_argument() {
+        let args = code_integrity_query_args(3077, "2026-12-29T07:54:24Z");
+        assert_eq!(
+            args[2],
+            "/q:*[System[(EventID=3077) and TimeCreated[@SystemTime >= '2026-12-29T07:54:24Z']]]"
+        );
+        assert!(!args.iter().any(|arg| arg == "/q"));
+        assert_eq!(args.len(), 6);
     }
 
     #[test]

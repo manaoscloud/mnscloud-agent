@@ -1504,18 +1504,8 @@ fn code_integrity_blocked_since(started_at: &str, install_dir: &Path) -> bool {
     let since = crate::eventlog::iso_seconds(started);
     let install_dir = install_dir.to_string_lossy();
     for event_id in [3033_u32, 3077, 3118] {
-        let query =
-            format!("*[System[(EventID={event_id}) and TimeCreated[@SystemTime >= '{since}']]]");
         let output = Command::new("wevtutil")
-            .args([
-                "qe",
-                "Microsoft-Windows-CodeIntegrity/Operational",
-                "/q",
-                &query,
-                "/f:text",
-                "/rd:true",
-                "/c:20",
-            ])
+            .args(crate::code_integrity_query_args(event_id, &since))
             .output();
         if let Ok(output) = output {
             let text = String::from_utf8_lossy(&output.stdout);
