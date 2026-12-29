@@ -14,6 +14,66 @@ export type SelfUpdateOutcomeAction =
   }
   | null;
 
+type WindowsOutcomeMarker = {
+  status: "reporting" | "reported";
+  jobUUID: string;
+};
+
+let windowsOutcomeReportLock: Promise<void> = Promise.resolve();
+
+/** Serialize the two startup/heartbeat paths that can report one Windows update. */
+export async function withWindowsOutcomeReportLock<T>(operation: () => Promise<T>): Promise<T> {
+  const previous = windowsOutcomeReportLock;
+  let release!: () => void;
+  windowsOutcomeReportLock = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}
+
+function parseWindowsOutcomeMarker(content: string): WindowsOutcomeMarker | null {
+  try {
+    const value = JSON.parse(content) as Partial<WindowsOutcomeMarker>;
+    if (
+      (value.status === "reporting" || value.status === "reported") &&
+      typeof value.jobUUID === "string" && value.jobUUID
+    ) {
+      return value as WindowsOutcomeMarker;
+    }
+  } catch {
+    // Older Agents stored only the reported job UUID.
+  }
+  return content.trim() ? { status: "reported", jobUUID: content.trim() } : null;
+}
+
+/** Claim and finalize one persisted Windows update outcome around its API POST. */
+export async function reportWindowsOutcomeOnce<T>(
+  jobUUID: string,
+  readMarker: () => Promise<string>,
+  writeMarker: (content: string) => Promise<void>,
+  clearMarker: () => Promise<void>,
+  report: () => Promise<T>,
+): Promise<T | null> {
+  return await withWindowsOutcomeReportLock(async () => {
+    const marker = parseWindowsOutcomeMarker(await readMarker());
+    if (marker?.status === "reported" && marker.jobUUID === jobUUID) return null;
+    await writeMarker(JSON.stringify({ status: "reporting", jobUUID }));
+    try {
+      const result = await report();
+      await writeMarker(JSON.stringify({ status: "reported", jobUUID }));
+      return result;
+    } catch (error) {
+      await clearMarker();
+      throw error;
+    }
+  });
+}
+
 /** Decide whether a newly written Linux self-update result needs one local log entry. */
 export function decideSelfUpdateOutcome(
   content: string,

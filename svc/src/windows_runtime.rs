@@ -4,8 +4,8 @@
 use crate::{
     accepts_signature, authorized_token_sid, backoff, decode_pipe_frame, decode_response_frame,
     encode_pipe_frame, encode_response_frame, expected_agent_path, parse_config, parse_request,
-    valid_package_install, valid_sha256, valid_version, validate_script, virtual_service_sid,
-    AuthenticodeResult, InstallValues, PipeResponse, MAX_OUTPUT, MAX_RESPONSE_FRAME,
+    valid_package_install, validate_script, virtual_service_sid, AuthenticodeResult, InstallValues,
+    PipeResponse, MAX_OUTPUT, MAX_RESPONSE_FRAME,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
@@ -982,6 +982,9 @@ fn process_request(handle: HANDLE) -> PipeResponse {
     if request.id == "agent.update.apply" {
         return apply_update(&request.params, &request.request_id);
     }
+    if request.id == "agent.update.state.read" {
+        return read_update_state(&request.params, &request.request_id);
+    }
     if matches!(
         request.id.as_str(),
         "package.install"
@@ -1044,6 +1047,46 @@ fn process_request(handle: HANDLE) -> PipeResponse {
             stdout: String::new(),
             stderr: error.into(),
         },
+    }
+}
+
+fn read_update_state(params: &Value, request_id: &str) -> PipeResponse {
+    if let Err(message) = crate::validate_windows_update_state_read_params(params) {
+        return error(message, 2);
+    }
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\MNSCloud\Agent"));
+    let state_path = install_dir.join("staged").join("update.json");
+    let state = match fs::File::open(state_path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            if file
+                .take((crate::MAX_UPDATE_STATE_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+                .is_err()
+            {
+                return error("cannot read update state", 2);
+            }
+            match crate::parse_update_state_bytes(&bytes) {
+                Ok(state) => Some(state),
+                Err(message) => return error(message, 2),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return error("cannot read update state", 2),
+    };
+    let stdout = match crate::sanitize_update_state(state.as_ref()) {
+        Ok(value) => value.to_string(),
+        Err(message) => return error(message, 2),
+    };
+    PipeResponse {
+        v: 1,
+        request_id: request_id.into(),
+        code: 0,
+        stdout,
+        stderr: String::new(),
     }
 }
 
@@ -1347,26 +1390,14 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
             stderr: message.into(),
         }
     };
-    let Some(object) = params.as_object() else {
-        return fail("params must be object");
+    let validated = match crate::validate_windows_update_apply_params(params) {
+        Ok(value) => value,
+        Err(message) => return fail(message),
     };
-    if object.len() != 3
-        || !object
-            .keys()
-            .all(|key| matches!(key.as_str(), "msiPath" | "sha256" | "version"))
-    {
-        return fail("unexpected update parameter");
-    }
-    let (Some(path), Some(hash), Some(version)) = (
-        object.get("msiPath").and_then(|v| v.as_str()),
-        object.get("sha256").and_then(|v| v.as_str()),
-        object.get("version").and_then(|v| v.as_str()),
-    ) else {
-        return fail("missing update parameter");
-    };
-    if !valid_sha256(hash) || !valid_version(version) {
-        return fail("invalid hash or version");
-    }
+    let path = validated.msi_path.as_str();
+    let hash = validated.sha256.as_str();
+    let version = validated.version.as_str();
+    let job_uuid = validated.job_uuid;
     let candidate = match open_update_candidate(Path::new(path)) {
         Ok(file) => file,
         Err(message) => return fail(message),
@@ -1439,7 +1470,15 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         rollback: false,
         rollback_attempts: 0,
         previous_sha256: previous_sha256.clone(),
+        previous_version: fs::read_to_string(r"C:\ProgramData\MNSCloud\Agent\health.json")
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value["version"].as_str().map(str::to_owned)),
         failed: false,
+        reason_code: None,
+        failure_reasons: Vec::new(),
+        reason_detail: None,
+        job_uuid,
     };
     if !write_update_state(&staged, &state) {
         restore();
@@ -1456,6 +1495,38 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         stdout: String::new(),
         stderr: String::new(),
     }
+}
+
+fn code_integrity_blocked_since(started_at: &str, install_dir: &Path) -> bool {
+    let Some(started) = crate::parse_started_at(started_at) else {
+        return false;
+    };
+    let since = crate::eventlog::iso_seconds(started);
+    let install_dir = install_dir.to_string_lossy();
+    for event_id in [3033_u32, 3077, 3118] {
+        let query =
+            format!("*[System[(EventID={event_id}) and TimeCreated[@SystemTime >= '{since}']]]");
+        let output = Command::new("wevtutil")
+            .args([
+                "qe",
+                "Microsoft-Windows-CodeIntegrity/Operational",
+                "/q",
+                &query,
+                "/f:text",
+                "/rd:true",
+                "/c:20",
+            ])
+            .output();
+        if let Ok(output) = output {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if output.status.success()
+                && crate::code_integrity_event_matches(event_id, &text, &install_dir)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn launch_update_msi(package: &Path) -> Result<Child, String> {
@@ -1816,6 +1887,14 @@ fn write_update_state(staged: &Path, state: &crate::UpdateState) -> bool {
     }
 }
 
+fn health_is_fresh(path: &Path, after_millis: u128) -> bool {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|modified| modified.as_millis() >= after_millis)
+}
+
 fn update_monitor(stopped: &Mutex<bool>) {
     let install_dir = std::env::current_exe()
         .ok()
@@ -1837,35 +1916,56 @@ fn update_monitor(stopped: &Mutex<bool>) {
                 let health_version = health.as_ref().and_then(|value| value["version"].as_str());
                 let elapsed = crate::elapsed_since(&state.started_at, now_seconds())
                     .unwrap_or_else(|| Duration::from_secs(0));
-                match crate::update_action(&state, health_version, health_ok, elapsed) {
+                let ci_blocked = code_integrity_blocked_since(&state.started_at, &install_dir);
+                match crate::update_action(&state, health_version, health_ok, elapsed, ci_blocked) {
                     crate::UpdateAction::Commit => {
                         let mut committed = state;
                         committed.pending = false;
                         let _ = write_update_state(&staged, &committed);
                     }
-                    crate::UpdateAction::Rollback => {
+                    crate::UpdateAction::Rollback(trigger_reason) => {
                         let previous = staged.join("previous.msi");
-                        if state.previous_sha256.is_none()
-                            || !previous.is_file()
-                            || state.rollback_attempts >= 3
-                        {
-                            let _ = fs::remove_file(staged.join("current.msi"));
-                            let mut failed = state;
-                            failed.pending = false;
-                            failed.failed = true;
-                            let _ = write_update_state(&staged, &failed);
-                            log_install_error(
-                                "update failed its health check and no verified rollback is possible; manual reinstall required",
-                            );
-                        } else {
-                            let policy = signature_policy();
-                            let verified =
-                                state.previous_sha256.as_deref().is_some_and(|expected| {
-                                    hash_staged_file(&previous)
-                                        .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
-                                        && verify_authenticode(&previous, &policy).is_ok()
+                        let mut state = state;
+                        crate::record_update_reason(&mut state, trigger_reason);
+                        let policy = signature_policy();
+                        let verified = state.previous_sha256.as_deref().is_some_and(|expected| {
+                            hash_staged_file(&previous)
+                                .is_some_and(|actual| actual.eq_ignore_ascii_case(expected))
+                                && verify_authenticode(&previous, &policy).is_ok()
+                        });
+                        match crate::rollback_plan(&state, previous.is_file(), verified) {
+                            crate::RollbackPlan::Unavailable => {
+                                let _ = fs::remove_file(staged.join("current.msi"));
+                                state = crate::apply_rollback_outcome(
+                                    state,
+                                    crate::RollbackOutcome::Unavailable,
+                                );
+                                let _ = write_update_state(&staged, &state);
+                                log_install_error("update failed; rollback unavailable; manual reinstall required");
+                            }
+                            crate::RollbackPlan::Exhausted => {
+                                state = crate::apply_rollback_outcome(
+                                    state,
+                                    crate::RollbackOutcome::Exhausted,
+                                );
+                                let _ = write_update_state(&staged, &state);
+                                log_install_error(
+                                    "rollback failed three times; manual reinstall required",
+                                );
+                            }
+                            crate::RollbackPlan::InvalidPackage => {
+                                state = crate::apply_rollback_outcome(
+                                    state,
+                                    crate::RollbackOutcome::InvalidPackage,
+                                );
+                                let _ = write_update_state(&staged, &state);
+                                log_install_error(if state.failed {
+                                    "rollback package failed verification; manual reinstall required"
+                                } else {
+                                    "rollback package failed verification; will retry on the next monitor tick"
                                 });
-                            if verified {
+                            }
+                            crate::RollbackPlan::Attempt => {
                                 let result = launch_update_msi(&previous).and_then(|mut child| {
                                     wait_for_exit(&mut child, 1200)
                                         .map_err(|error| error.to_string())
@@ -1883,28 +1983,80 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                                 })
                                             },
                                         );
-                                    let mut rolled_back = state;
-                                    rolled_back.pending = false;
-                                    rolled_back.rollback = true;
-                                    rolled_back.failed = !restored;
-                                    rolled_back.previous_sha256 = None;
+                                    let rollback_finished = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|duration| duration.as_millis())
+                                        .unwrap_or_default();
+                                    let rollback_started = (rollback_finished / 1000).to_string();
+                                    let mut post_health_ok = false;
+                                    let mut post_health_version: Option<String> = None;
+                                    let mut post_health_fresh = false;
+                                    let mut post_ci_blocked = false;
+                                    let deadline = Instant::now() + Duration::from_secs(600);
+                                    while restored && Instant::now() < deadline {
+                                        post_ci_blocked = code_integrity_blocked_since(
+                                            &rollback_started,
+                                            &install_dir,
+                                        );
+                                        let post_health =
+                                            fs::read_to_string(health_path).ok().and_then(|text| {
+                                                serde_json::from_str::<Value>(&text).ok()
+                                            });
+                                        post_health_ok = post_health
+                                            .as_ref()
+                                            .and_then(|value| value["ok"].as_bool())
+                                            .unwrap_or(false);
+                                        post_health_version = post_health
+                                            .as_ref()
+                                            .and_then(|value| value["version"].as_str())
+                                            .map(str::to_owned);
+                                        post_health_fresh =
+                                            health_is_fresh(health_path, rollback_finished);
+                                        if post_ci_blocked
+                                            || (post_health_ok
+                                                && post_health_fresh
+                                                && post_health_version.as_deref()
+                                                    == state.previous_version.as_deref())
+                                        {
+                                            break;
+                                        }
+                                        thread::sleep(Duration::from_secs(15));
+                                    }
+                                    let rolled_back = crate::apply_rollback_outcome(
+                                        state,
+                                        crate::RollbackOutcome::Restored {
+                                            file_restored: restored,
+                                            health_ok: post_health_ok,
+                                            health_version: post_health_version,
+                                            health_fresh: post_health_fresh,
+                                            code_integrity_blocked: post_ci_blocked,
+                                        },
+                                    );
                                     let _ = write_update_state(&staged, &rolled_back);
-                                    log_install_error("update rolled back after health timeout");
+                                    log_install_error(
+                                        rolled_back
+                                            .reason_detail
+                                            .as_deref()
+                                            .unwrap_or("update rollback completed"),
+                                    );
                                 } else {
-                                    let mut retry = state;
-                                    retry.rollback_attempts =
-                                        retry.rollback_attempts.saturating_add(1);
+                                    let retry = crate::apply_rollback_outcome(
+                                        state,
+                                        crate::RollbackOutcome::MsiFailed(format!(
+                                            "rollback MSI failed: {result:?}"
+                                        )),
+                                    );
                                     let _ = write_update_state(&staged, &retry);
                                     log_install_error(&format!(
-                                    "rollback attempt {} failed; will retry on the next monitor tick",
-                                    retry.rollback_attempts
-                                ));
+                                        "rollback attempt {} failed{}",
+                                        retry.rollback_attempts,
+                                        if retry.failed {
+                                            "; manual reinstall required"
+                                        } else {
+                                            "; will retry on the next monitor tick"
+                                        }
+                                    ));
                                 }
-                            } else {
-                                let mut retry = state;
-                                retry.rollback_attempts = retry.rollback_attempts.saturating_add(1);
-                                let _ = write_update_state(&staged, &retry);
-                                log_install_error("rollback package failed verification");
                             }
                         }
                     }

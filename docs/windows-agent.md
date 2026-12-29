@@ -56,9 +56,10 @@ Updates download the tagged MSI and `SHA256SUMS`, verify SHA-256, then pass the 
 native helper. The helper validates the candidate through a non-reparse file handle, requires a
 matching Authenticode signer subject when policy is enabled, and stages it under the protected
 installation directory. It monitors `health.json` after the update; a matching successful heartbeat
-commits, while a ten-minute timeout reinstalls `previous.msi` once. Keep the previous MSI for
-rollback, or reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`;
-`-KeepState` retains identity state.
+commits, while a Code Integrity block or ten-minute timeout reinstalls `previous.msi` once and then
+waits for the previous version's fresh healthy heartbeat. Keep the previous MSI for rollback, or
+reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`; `-KeepState`
+retains identity state.
 
 CrowdSec must be installed by a Windows administrator, including Chocolatey and the CrowdSec Windows
 Firewall remediation component. The LocalSystem helper never installs packages or bootstraps
@@ -81,10 +82,17 @@ Updates launch `msiexec` detached from the helper service, with verbose output i
 installer before the new service performs the health-gated commit.
 
 `APIBASE` is required: an install without it fails closed and never falls back to a built-in control
-plane. An update that fails its health check is rolled back only to a staged, hash- and
-signature-verified previous MSI; when none exists (the first update after a manual install) or three
-rollback attempts fail, the update is marked `failed` in `update.json` and the server needs a manual
-reinstall.
+plane. After installation starts, Code Integrity/Operational events 3033, 3077, and 3118 naming the
+Agent install directory fail the update immediately; otherwise the health check has a ten-minute
+timeout. The stable `update.json` reason codes are `code-integrity-blocked`, `health-timeout`,
+`rollback-unavailable`, and `rollback-failed`. An update is rolled back only to a staged, hash- and
+signature-verified previous MSI. The terminal job reports the reason and short details; a restored
+rollback is still reported as a failed update with the trigger reason. There are no infinite
+rollback retries. Rollback cannot help when Windows also blocks the previous version (for example,
+both versions use the same provisional certificate); the real remedy is the definitive certificate
+(F13). The job UUID and terminal state are persisted in `update.json`; the Agent reads that
+protected state through the LocalSystem helper. If the replacing MSI has already taken over, the
+next Agent start reports that failure once and does not emit a generic timeout result.
 
 The service host pins the signing certificate: release builds compile the thumbprint of the signing
 certificate into `mnscloud-agent-svc.exe` (`MNSCLOUD_SIGNER_THUMBPRINTS`), and an MSI update must be
