@@ -203,24 +203,62 @@ ensure_local_hostname() {
   fi
 }
 
+# The installer needs only a few base packages. A third-party apt source unrelated to the
+# Agent (for example a vendor repository whose token expired and now answers 401) makes
+# `apt-get update` exit 100 even though every source the Agent needs is fine, which used to
+# abort every install and self-update. So: skip apt entirely when the packages are already
+# installed, treat an `apt-get update` failure as a warning, and fail only when the install
+# of a package the Agent needs fails.
+apt_packages_installed() {
+  local package
+  command -v dpkg-query >/dev/null 2>&1 || return 1
+  for package in "$@"; do
+    [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" == "install ok installed" ]] || return 1
+  done
+}
+
+apt_install_required() {
+  if apt_packages_installed "$@"; then
+    ok "Required packages already installed: $*"
+    return 0
+  fi
+  if ! run "apt-get update -y"; then
+    warn "apt-get update reported errors (often a third-party source unrelated to the Agent); continuing with the package lists available. Check 'apt-get update' on this host."
+  fi
+  run "apt-get install -y --no-install-recommends $*" ||
+    fail "Could not install required packages: $*. Fix the apt sources reported above and retry."
+}
+
+rpm_packages_installed() {
+  command -v rpm >/dev/null 2>&1 && rpm -q "$@" >/dev/null 2>&1
+}
+
+dnf_install_required() {
+  if rpm_packages_installed "$@"; then
+    ok "Required packages already installed: $*"
+    return 0
+  fi
+  if ! run "dnf -y makecache"; then
+    warn "dnf makecache reported errors (often a third-party repository unrelated to the Agent); continuing."
+  fi
+  run "dnf -y install $*" ||
+    fail "Could not install required packages: $*. Fix the dnf repositories reported above and retry."
+}
+
 install_packages() {
   local os="$1"
   case "$os" in
     debian)
-      run "apt-get update -y"
-      run "apt-get install -y --no-install-recommends ca-certificates curl unzip"
+      apt_install_required ca-certificates curl unzip
       ;;
     rhel)
-      run "dnf -y makecache"
-      run "dnf -y install ca-certificates curl unzip"
+      dnf_install_required ca-certificates curl unzip
       ;;
     experimental)
       if command -v apt-get >/dev/null 2>&1; then
-        run "apt-get update -y"
-        run "apt-get install -y --no-install-recommends ca-certificates curl unzip"
+        apt_install_required ca-certificates curl unzip
       elif command -v dnf >/dev/null 2>&1; then
-        run "dnf -y makecache"
-        run "dnf -y install ca-certificates curl unzip"
+        dnf_install_required ca-certificates curl unzip
       else
         fail "Unsupported experimental Linux distribution: apt-get or dnf is required."
       fi
@@ -233,11 +271,10 @@ ensure_runtime_kit_git() {
     return 0
   fi
 
-  install_packages "$(detect_os)"
   if command -v apt-get >/dev/null 2>&1; then
-    run "apt-get install -y --no-install-recommends git"
+    apt_install_required ca-certificates curl unzip git
   elif command -v dnf >/dev/null 2>&1; then
-    run "dnf -y install git"
+    dnf_install_required ca-certificates curl unzip git
   fi
 
   command -v git >/dev/null 2>&1 || fail "git is required to install mnscloud-runtime-kit"
