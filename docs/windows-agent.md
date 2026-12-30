@@ -123,8 +123,11 @@ provisional-certificate Agent. Use a WDAC policy instead:
 
 Expect Code Integrity 3033/3077 events and `update.json` failed with `code-integrity-blocked` within
 about a minute, followed by rollback to `previous.msi` and exactly one terminal job report by the
-Agent running afterwards. `health-timeout` occurs only after ten minutes when no event is seen.
-Clean up with `CiTool --remove-policy <id>` and reboot if the blocked image stays denied.
+Agent running afterwards. `update.json` keeps `rollback: true`, `rollbackStartedAt` and
+`rollbackInstalledAt`; Code Integrity events logged before `rollbackInstalledAt` belong to the
+blocked candidate and never fail the restored version. `health-timeout` occurs only after ten
+minutes when no event is seen. Clean up with `CiTool --remove-policy <id>` and reboot if the blocked
+image stays denied.
 
 The service host pins the signing certificate: release builds compile the thumbprint of the signing
 certificate into `mnscloud-agent-svc.exe` (`MNSCLOUD_SIGNER_THUMBPRINTS`), and an MSI update must be
