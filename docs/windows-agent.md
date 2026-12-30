@@ -61,6 +61,9 @@ waits for the previous version's fresh healthy heartbeat. Keep the previous MSI 
 reinstall the earlier signed tag. Uninstall with `scripts\uninstall-agent-windows.ps1`; `-KeepState`
 retains identity state.
 
+The restored version is judged only on Code Integrity events and health recorded after the helper
+observed the restored package installed.
+
 Forward helper applies must target a strictly newer version than the installed `VERSION` file.
 Downgrades are permitted only through the helper's rollback property with its hash- and
 signature-verified staged `previous.msi`; the MSI refuses other downgrades.
