@@ -238,7 +238,11 @@ pub struct UpdateState {
     pub started_at: String,
     #[serde(default, rename = "rollbackStartedAt")]
     pub rollback_started_at: Option<String>,
-    #[serde(default, rename = "rollbackInstalledAt", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "rollbackInstalledAt",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub rollback_installed_at: Option<String>,
     pub rollback: bool,
     #[serde(default, rename = "rollbackAttempts")]
@@ -1266,8 +1270,8 @@ mod tests {
             .get("rollbackInstalledAt")
             .is_none());
 
-        let reloaded: UpdateState = serde_json::from_str(&serde_json::to_string(&state).unwrap())
-            .unwrap();
+        let reloaded: UpdateState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(reloaded.rollback_attempts, 1);
         assert_eq!(reloaded.rollback_started_at.as_deref(), Some("200"));
         assert_eq!(reloaded.rollback_installed_at, None);
@@ -1276,8 +1280,8 @@ mod tests {
 
         let mut state = state;
         state.rollback_installed_at = Some("300".into());
-        let reloaded: UpdateState = serde_json::from_str(&serde_json::to_string(&state).unwrap())
-            .unwrap();
+        let reloaded: UpdateState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(reloaded.rollback_installed_at.as_deref(), Some("300"));
     }
 
@@ -1295,7 +1299,10 @@ mod tests {
         let mut state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
         state.rollback_installed_at = Some("300".into());
         assert_eq!(restored_version_cutoff(&state), Some("300"));
-        assert_ne!(restored_version_cutoff(&state), state.rollback_started_at.as_deref());
+        assert_ne!(
+            restored_version_cutoff(&state),
+            state.rollback_started_at.as_deref()
+        );
     }
 
     #[test]
