@@ -112,9 +112,11 @@ provisional-certificate Agent. Use a WDAC policy instead:
 4. Remove option 3 (audit), run `Set-CIPolicyIdInfo -ResetPolicyID`, `ConvertFrom-CIPolicy`, then
    apply it without reboot with `CiTool --update-policy <id>.cip`. Keep `mnscloud-agent-svc.exe`
    allowed so the helper can detect the block and roll back.
-5. The installed version must come from a committed update (`staged\previous.msi` exists), and
-   `previous.msi` must be a release carrying the `MNSCLOUD_ROLLBACK` gate; otherwise expect
-   `rollback-unavailable` or `rollback-failed`.
+5. The installed version must come from a committed update (`staged\previous.msi` exists), and both
+   `previous.msi` and the blocked candidate must be releases that carry the `MNSCLOUD_ROLLBACK` gate
+   and the persisted rollback attempt (the candidate's helper starts the rollback, the previous
+   version's helper completes it after its own restart); otherwise expect `rollback-unavailable` or
+   `rollback-failed`.
 
 Expect Code Integrity 3033/3077 events and `update.json` failed with `code-integrity-blocked` within
 about a minute, followed by rollback to `previous.msi` and exactly one terminal job report by the
