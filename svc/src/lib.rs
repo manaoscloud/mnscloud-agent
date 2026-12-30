@@ -238,6 +238,8 @@ pub struct UpdateState {
     pub started_at: String,
     #[serde(default, rename = "rollbackStartedAt")]
     pub rollback_started_at: Option<String>,
+    #[serde(default, rename = "rollbackInstalledAt", skip_serializing_if = "Option::is_none")]
+    pub rollback_installed_at: Option<String>,
     pub rollback: bool,
     #[serde(default, rename = "rollbackAttempts")]
     pub rollback_attempts: u8,
@@ -382,14 +384,14 @@ pub fn rollback_recovery_decision(
     max_attempts: u8,
     rollback_deadline_elapsed: bool,
 ) -> RollbackRecoveryDecision {
-    if installed_previous {
-        return RollbackRecoveryDecision::Recover;
-    }
     if msi_in_progress {
         if rollback_deadline_elapsed {
             return RollbackRecoveryDecision::Fail("windows installer busy".into());
         }
         return RollbackRecoveryDecision::Wait;
+    }
+    if installed_previous {
+        return RollbackRecoveryDecision::Recover;
     }
     if !previous_verified {
         return RollbackRecoveryDecision::Fail(
@@ -415,9 +417,30 @@ pub fn begin_rollback(
     record_update_reason(&mut state, trigger_reason);
     state.rollback = true;
     state.rollback_started_at = Some(rollback_started_at.to_owned());
+    state.rollback_installed_at = None;
     state.rollback_attempts = state.rollback_attempts.saturating_add(1);
     state.reason_detail = Some("rollback MSI started".into());
     state
+}
+
+pub fn restored_version_cutoff(state: &UpdateState) -> Option<&str> {
+    state.rollback_installed_at.as_deref()
+}
+
+/// Record the first observation of the restored package. The caller must skip all restored-version
+/// health and Code Integrity judgment for this tick so the restored agent can start cleanly.
+pub fn observe_restored_version(
+    mut state: UpdateState,
+    installed_previous: bool,
+    msi_in_progress: bool,
+    now: &str,
+) -> Option<UpdateState> {
+    if installed_previous && !msi_in_progress && state.rollback_installed_at.is_none() {
+        state.rollback_installed_at = Some(now.to_owned());
+        Some(state)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -953,6 +976,13 @@ pub fn sanitize_update_state(state: Option<&UpdateState>) -> Result<Value, &'sta
     {
         response["rollbackStartedAt"] = Value::String(value.to_owned());
     }
+    if let Some(value) = state
+        .rollback_installed_at
+        .as_deref()
+        .filter(|value| valid_unix_seconds(value))
+    {
+        response["rollbackInstalledAt"] = Value::String(value.to_owned());
+    }
     Ok(response)
 }
 
@@ -1172,6 +1202,7 @@ mod tests {
             version: "1".into(),
             started_at: "100".into(),
             rollback_started_at: None,
+            rollback_installed_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: None,
@@ -1209,6 +1240,7 @@ mod tests {
             version: "1.2.3".into(),
             started_at: "100".into(),
             rollback_started_at: None,
+            rollback_installed_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: Some("a".repeat(64)),
@@ -1229,13 +1261,51 @@ mod tests {
         assert_eq!(state.reason_code.as_deref(), Some("code-integrity-blocked"));
         assert_eq!(state.failure_reasons, ["code-integrity-blocked"]);
         assert_eq!(state.reason_detail.as_deref(), Some("rollback MSI started"));
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("rollbackInstalledAt")
+            .is_none());
 
-        let reloaded: UpdateState =
-            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        let reloaded: UpdateState = serde_json::from_str(&serde_json::to_string(&state).unwrap())
+            .unwrap();
         assert_eq!(reloaded.rollback_attempts, 1);
         assert_eq!(reloaded.rollback_started_at.as_deref(), Some("200"));
+        assert_eq!(reloaded.rollback_installed_at, None);
         assert_eq!(reloaded.reason_code, state.reason_code);
         assert_eq!(reloaded.job_uuid, Some("job-rollback".into()));
+
+        let mut state = state;
+        state.rollback_installed_at = Some("300".into());
+        let reloaded: UpdateState = serde_json::from_str(&serde_json::to_string(&state).unwrap())
+            .unwrap();
+        assert_eq!(reloaded.rollback_installed_at.as_deref(), Some("300"));
+    }
+
+    #[test]
+    fn first_restored_observation_records_cutoff_and_defers_judgment() {
+        let state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
+        let observed = observe_restored_version(state, true, false, "300")
+            .expect("first restored observation should record a cutoff");
+        assert_eq!(restored_version_cutoff(&observed), Some("300"));
+        assert_eq!(observe_restored_version(observed, true, false, "400"), None);
+    }
+
+    #[test]
+    fn restored_version_cutoff_excludes_events_before_install_observation() {
+        let mut state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
+        state.rollback_installed_at = Some("300".into());
+        assert_eq!(restored_version_cutoff(&state), Some("300"));
+        assert_ne!(restored_version_cutoff(&state), state.rollback_started_at.as_deref());
+    }
+
+    #[test]
+    fn restored_observation_waits_until_msi_is_finished() {
+        let state = begin_rollback(rollback_test_state(), "code-integrity-blocked", "200");
+        assert_eq!(observe_restored_version(state, true, true, "300"), None);
+        assert_eq!(
+            rollback_recovery_decision(true, true, true, 1, MAX_ROLLBACK_ATTEMPTS, false),
+            RollbackRecoveryDecision::Wait
+        );
     }
 
     #[test]
@@ -1722,6 +1792,7 @@ mod tests {
             version: "1.2.3".into(),
             started_at: "100".into(),
             rollback_started_at: None,
+            rollback_installed_at: None,
             rollback: true,
             rollback_attempts: 3,
             previous_sha256: None,
@@ -1828,6 +1899,7 @@ mod tests {
             version: "1.2.3".into(),
             started_at: "100".into(),
             rollback_started_at: None,
+            rollback_installed_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: None,
@@ -1872,6 +1944,7 @@ mod tests {
             version: "1.2.3".into(),
             started_at: "100".into(),
             rollback_started_at: None,
+            rollback_installed_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: Some("a".repeat(64)),
@@ -1957,6 +2030,7 @@ mod tests {
             version: "1.2.3".into(),
             started_at: "100".into(),
             rollback_started_at: None,
+            rollback_installed_at: None,
             rollback: false,
             rollback_attempts: 0,
             previous_sha256: Some("a".repeat(64)),
@@ -1991,6 +2065,7 @@ mod tests {
             version: "1.2.3".into(),
             started_at: "100".into(),
             rollback_started_at: None,
+            rollback_installed_at: None,
             rollback: true,
             rollback_attempts: 3,
             previous_sha256: None,
@@ -2017,6 +2092,9 @@ mod tests {
         let value = sanitize_update_state(Some(&rfc3339)).unwrap();
         assert_eq!(value["startedAt"], "2026-12-28T19:43:43Z");
         assert_eq!(value["rollbackStartedAt"], "1798495365");
+        rfc3339.rollback_installed_at = Some("1798495370".into());
+        let value = sanitize_update_state(Some(&rfc3339)).unwrap();
+        assert_eq!(value["rollbackInstalledAt"], "1798495370");
     }
 
     #[test]

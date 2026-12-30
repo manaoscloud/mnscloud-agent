@@ -1476,6 +1476,7 @@ fn apply_update(params: &serde_json::Value, request_id: &str) -> PipeResponse {
         version: version.into(),
         started_at: now_seconds().to_string(),
         rollback_started_at: None,
+        rollback_installed_at: None,
         rollback: false,
         rollback_attempts: 0,
         previous_sha256: previous_sha256.clone(),
@@ -1966,7 +1967,8 @@ fn update_monitor(stopped: &Mutex<bool>) {
                     .unwrap_or(&state.started_at);
                 let rollback_elapsed = crate::elapsed_since(rollback_started_at, now)
                     .unwrap_or_else(|| Duration::from_secs(0));
-                let rollback_health_fresh = crate::parse_started_at(rollback_started_at)
+                let rollback_health_fresh = crate::restored_version_cutoff(&state)
+                    .and_then(crate::parse_started_at)
                     .map(|started| health_is_fresh(health_path, started))
                     .unwrap_or(false);
                 let previous = staged.join("previous.msi");
@@ -2032,8 +2034,22 @@ fn update_monitor(stopped: &Mutex<bool>) {
                 // In particular, a restarted helper must never commit the candidate or launch a
                 // second normal update while rollback is still pending.
                 if state.pending && state.rollback {
-                    let rollback_ci_blocked =
-                        code_integrity_blocked_since(rollback_started_at, &install_dir);
+                    // Judge the restored version only on events and health after the helper saw
+                    // the restored package installed: earlier Code Integrity events come from the
+                    // blocked candidate while the rollback MSI was still replacing its files.
+                    if let Some(observed) = crate::observe_restored_version(
+                        state.clone(),
+                        rollback_restored,
+                        windows_installer_in_progress(),
+                        &now.to_string(),
+                    ) {
+                        let _ = write_update_state(&staged, &observed);
+                        thread::sleep(Duration::from_secs(15));
+                        continue;
+                    }
+                    let rollback_ci_blocked = crate::restored_version_cutoff(&state)
+                        .map(|cutoff| code_integrity_blocked_since(cutoff, &install_dir))
+                        .unwrap_or(false);
                     if rollback_restored {
                         if rollback_ci_blocked {
                             let blocked = crate::apply_rollback_outcome(
@@ -2298,13 +2314,14 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                         log_install_error("rollback package restore failed");
                                         continue;
                                     }
-                                    let rollback_started = intent
-                                        .rollback_started_at
-                                        .as_deref()
-                                        .unwrap_or(&intent.started_at);
-                                    let rollback_started_seconds =
-                                        crate::parse_started_at(rollback_started)
-                                            .unwrap_or_default();
+                                    // The rollback MSI has exited: judge the restored version
+                                    // only on events and health from now on, not on the blocked
+                                    // candidate's events while its files were being replaced.
+                                    let mut intent = intent;
+                                    let installed_at = now_seconds();
+                                    intent.rollback_installed_at = Some(installed_at.to_string());
+                                    let _ = write_update_state(&staged, &intent);
+                                    let rollback_installed = installed_at.to_string();
                                     let mut post_health_ok = false;
                                     let mut post_health_version: Option<String> = None;
                                     let mut post_health_fresh = false;
@@ -2312,7 +2329,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                     let deadline = Instant::now() + Duration::from_secs(600);
                                     while Instant::now() < deadline {
                                         post_ci_blocked = code_integrity_blocked_since(
-                                            rollback_started,
+                                            &rollback_installed,
                                             &install_dir,
                                         );
                                         let post_health =
@@ -2328,7 +2345,7 @@ fn update_monitor(stopped: &Mutex<bool>) {
                                             .and_then(|value| value["version"].as_str())
                                             .map(str::to_owned);
                                         post_health_fresh =
-                                            health_is_fresh(health_path, rollback_started_seconds);
+                                            health_is_fresh(health_path, installed_at);
                                         if post_ci_blocked
                                             || (post_health_ok
                                                 && post_health_fresh
