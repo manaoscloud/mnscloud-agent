@@ -41,6 +41,7 @@ import {
   parseWebsiteSiteDomainsState,
   publicApiLocation,
   publishWebsiteChallenge,
+  renderNginxEdgeStorefrontLocation,
   renderWebsiteEdgeConfig,
   sha256Hex,
   WEBSITE_SITE_CAPABILITY,
@@ -3886,6 +3887,7 @@ export function renderNginxEdgeDomainConfig(
   // Site mode: the snapshot's own policy (or the strict one), through this file's own map.
   const siteCsp = servedMode === "site" ? siteCspVariable(`d_${domain}`) : undefined;
   const apiUpstream = config.nginxEdgeApiUpstream;
+  const storefrontLocation = renderNginxEdgeStorefrontLocation(apiUpstream);
   const webappsLocations = renderNginxEdgeWebappsLocations(config);
   // Public storefront/sign-up API: throttled at the platform edge (same zone as its static vhosts).
   const rateLimit = nginxEdgeDefinesApiZone(config);
@@ -4005,6 +4007,8 @@ ${frontendSecurityHeaders("    ", rootSurface, siteCsp)}
     proxy_pass ${apiUpstream};
   }
 
+  ${storefrontLocation}
+
   ${webappsLocations}
 
   ${httpAppLocation}
@@ -4117,6 +4121,8 @@ ${frontendSecurityHeaders("    ", rootSurface, siteCsp)}
     proxy_set_header Connection $connection_upgrade;
     proxy_pass ${apiUpstream};
   }
+
+  ${storefrontLocation}
 
   ${webappsLocations}
 

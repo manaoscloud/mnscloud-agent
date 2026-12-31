@@ -131,6 +131,35 @@ ${proxyHeaders(proto)}
   }`;
 }
 
+/** The public storefront is served by the API on every site host, never by webapps. */
+export function renderNginxEdgeStorefrontLocation(apiUpstream: string) {
+  // The API router is mounted below /api/v1, while the public edge contract is /loja/.
+  // Keep proxy_pass at the upstream origin because a URI suffix would otherwise replace the
+  // rewritten request path (and api_upstream may be configured either as a variable or a URL).
+  const apiOrigin = apiUpstreamOrigin(apiUpstream);
+  return `  location = /loja { return 301 /loja/; }
+  location ^~ /loja/ {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Prefix /loja;
+    rewrite ^/loja/(.*)$ /api/v1/loja/$1 break;
+    proxy_pass ${apiOrigin};
+  }`;
+}
+
+function apiUpstreamOrigin(apiUpstream: string) {
+  const upstream = apiUpstream.trim();
+  if (/^https?:\/\//i.test(upstream)) {
+    return upstream.replace(/^(https?:\/\/[^/]+)(?:\/.*)?$/i, "$1");
+  }
+  if (upstream.startsWith("$")) return upstream.split("/", 1)[0];
+  return upstream.replace(/\/.*$/, "");
+}
+
 function proxyHeaders(proto: string) {
   return [
     "    proxy_http_version 1.1;",
@@ -147,6 +176,7 @@ function proxyHeaders(proto: string) {
  */
 export function renderWebsiteEdgeConfig(input: WebsiteEdgeRenderInput) {
   const base = websiteBase(input.base);
+  const storefrontLocation = renderNginxEdgeStorefrontLocation(input.apiUpstream);
   const site = `${
     proxyHeaders(input.sslEnabled ? "https" : "$scheme")
   }\n    proxy_pass ${input.webappsUpstream};`;
@@ -170,6 +200,8 @@ ${input.siteCspMap ?? ""}server {
   server_name *.${base};
 
 ${common}
+
+${storefrontLocation}
 
 ${httpRoot}
 }
@@ -196,7 +228,9 @@ ${
     input.publicApiRateLimit
       ? `${publicApiLocation(input.apiUpstream, "https")}\n\n`
       : ""
-  }  location /api/ {
+  }${storefrontLocation}
+
+  location /api/ {
 ${proxyHeaders("https")}
     proxy_pass ${input.apiUpstream};
   }

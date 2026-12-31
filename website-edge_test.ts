@@ -1,3 +1,5 @@
+// deno-lint-ignore-file no-import-prefix
+
 import {
   assert,
   assertEquals,
@@ -15,6 +17,7 @@ import {
   parseWebsiteSiteDomainsState,
   publicApiLocation,
   publishWebsiteChallenge,
+  renderNginxEdgeStorefrontLocation,
   renderWebsiteEdgeConfig,
   sha256Hex,
   WEBSITE_SITE_DOMAINS_MAX,
@@ -69,12 +72,47 @@ Deno.test("edge config serves *.<base>: HTTP only before the certificate, then r
   assertStringIncludes(https, "proxy_pass $api_upstream;");
   assertStringIncludes(https, "proxy_set_header Host $host;");
   assertStringIncludes(https, "proxy_set_header X-Forwarded-Proto https;");
+  assertStringIncludes(https, "location = /loja { return 301 /loja/; }");
+  assertStringIncludes(https, "location ^~ /loja/");
+  assertStringIncludes(https, "proxy_set_header X-Forwarded-Host $host;");
+  assertStringIncludes(https, "proxy_set_header X-Forwarded-Prefix /loja;");
+  assertEquals(https.split("proxy_pass $api_upstream;").length - 1, 3);
   assertEquals(
     https.match(/proxy_pass \$webapps_upstream;/g)?.length,
     1,
     "only 443 serves the sites",
   );
   assertStringIncludes(https, 'add_header X-Content-Type-Options "nosniff" always;');
+});
+
+Deno.test("storefront location overwrites forwarded host and always targets the API", () => {
+  const location = renderNginxEdgeStorefrontLocation("http://api.internal:3000");
+  assertEquals(
+    location,
+    `  location = /loja { return 301 /loja/; }
+  location ^~ /loja/ {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Prefix /loja;
+    rewrite ^/loja/(.*)$ /api/v1/loja/$1 break;
+    proxy_pass http://api.internal:3000;
+  }`,
+  );
+  assert(!location.includes("$http_x_forwarded_host"));
+});
+
+Deno.test("storefront location rewrites to the API router with an upstream URI suffix", () => {
+  const location = renderNginxEdgeStorefrontLocation("http://api.internal:3000/base/");
+  assertStringIncludes(location, "rewrite ^/loja/(.*)$ /api/v1/loja/$1 break;");
+  assertStringIncludes(location, "proxy_pass http://api.internal:3000;");
+  assert(!location.includes("proxy_pass http://api.internal:3000/base/;"));
+
+  const variableLocation = renderNginxEdgeStorefrontLocation("$api_upstream/base");
+  assertStringIncludes(variableLocation, "proxy_pass $api_upstream;");
 });
 
 Deno.test("certbot runs DNS-01 with the local hooks and never auto-renews the wildcard", () => {

@@ -1,3 +1,5 @@
+// deno-lint-ignore-file no-import-prefix
+
 import {
   assertEquals,
   assertRejects,
@@ -294,4 +296,39 @@ Deno.test("ThemeDomain site vhosts declare their own site CSP map and use it on 
   assertEquals(app.includes("mnscloud_site_csp"), false);
   const website = renderNginxEdgeDomainConfig(config, "www.loja.test", true, "website");
   assertEquals(website.includes("mnscloud_site_csp"), false);
+});
+
+Deno.test("every ThemeDomain root mode serves /loja/ from the API before the App catch-all", () => {
+  // deno-lint-ignore no-explicit-any
+  const config: any = {
+    nginxEdgeAcmeRoot: "/var/www/acme",
+    nginxEdgeAppUpstream: "http://app.internal:80",
+    nginxEdgeApiUpstream: "http://api.internal:3000",
+    nginxEdgeWebappsEnabled: true,
+    nginxEdgeWebappsUpstream: "http://webapps.internal:8080",
+    nginxEdgeWebappsPaths: ["/customer-portal/"],
+    nginxEdgeSoftphonePaths: [],
+    nginxEdgeScannerPaths: [],
+    nginxEdgeTimeclockPaths: [],
+    nginxEdgeFieldPaths: [],
+    nginxEdgeWebappsIni: {},
+    nginxEdgeSslLiveDir: "/etc/letsencrypt/live",
+    capabilities: {},
+  };
+  for (const mode of ["app", "site", "website"] as const) {
+    const rendered = renderNginxEdgeDomainConfig(config, "store.example.test", true, mode);
+    const storefront = rendered.indexOf("location ^~ /loja/");
+    const catchAll = rendered.lastIndexOf("  location / {");
+    assertEquals(storefront >= 0, true, mode);
+    assertEquals(
+      rendered.indexOf("proxy_pass http://api.internal:3000;", storefront) > storefront,
+      true,
+    );
+    assertEquals(
+      rendered.indexOf("rewrite ^/loja/(.*)$ /api/v1/loja/$1 break;", storefront) > storefront,
+      true,
+    );
+    assertEquals(storefront < catchAll, true, mode);
+    assertEquals(rendered.includes("proxy_pass http://webapps.internal:8080;"), true);
+  }
 });

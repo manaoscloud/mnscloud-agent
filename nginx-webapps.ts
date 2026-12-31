@@ -28,7 +28,7 @@ export type NginxEdgeWebappsSettings = {
  * existing vhosts must pick up: the Agent re-renders every vhost once when its stored revision
  * differs.
  */
-export const NGINX_EDGE_RENDER_REVISION = "2026-12-05-conversations-app-dock";
+export const NGINX_EDGE_RENDER_REVISION = "2026-12-31-ecommerce-storefront-catalog";
 
 export type EdgeSurface =
   | "app"
