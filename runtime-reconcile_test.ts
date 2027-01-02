@@ -238,6 +238,19 @@ Deno.test("api.access_gateways reconcile is accepted for mnscloud-api only", () 
   assertThrows(() => parseRuntimeReconcileJob({ ...request, product: "mnscloud-nginx" }));
 });
 
+Deno.test("api.process_role reconcile is accepted for mnscloud-api only", () => {
+  const request = parseRuntimeReconcileJob({
+    product: "mnscloud-api",
+    releaseTag: "v1.3.1540",
+    resource: "api.process_role",
+    stage: "plan",
+    desired: { MNSCLOUD_API_ROLE: "split" },
+  });
+  assertEquals(request.resource, "api.process_role");
+  assertEquals(request.desired, { MNSCLOUD_API_ROLE: "split" });
+  assertThrows(() => parseRuntimeReconcileJob({ ...request, product: "mnscloud-workers" }));
+});
+
 Deno.test("ThemeDomain App vhosts include the access gateway relays in http and https", () => {
   // deno-lint-ignore no-explicit-any
   const config: any = {
