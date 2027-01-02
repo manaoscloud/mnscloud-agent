@@ -40,7 +40,7 @@ export const RUNTIME_RECONCILE_PRODUCTS: Record<string, RuntimeReconcileProduct>
     origin: /^https:\/\/github\.com\/manaoscloud\/mnscloud-api(?:\.git)?\/?$/,
     adapter: "scripts/reconcile-runtime-config.py",
     envPath: "/etc/mnscloud/api.env",
-    resources: ["api.access_gateways"],
+    resources: ["api.access_gateways", "api.process_role"],
   },
   "mnscloud-db": {
     repo: "/opt/mnscloud/mnscloud-db",
